@@ -8,6 +8,9 @@ jobs:
   deploy:
     name: Deploy → api.tetapi.dev
     runs-on: ubuntu-latest
+    env:
+      # Origin host comes from a repo secret, never from the repo (5.27).
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -17,7 +20,8 @@ jobs:
           mkdir -p ~/.ssh
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/tetapi_ed25519
           chmod 600 ~/.ssh/tetapi_ed25519
-          ssh-keyscan -H 164.90.235.66 >> ~/.ssh/known_hosts
+          test -n "$DEPLOY_HOST" || { echo "DEPLOY_HOST secret is not set" >&2; exit 1; }
+          ssh-keyscan -H $DEPLOY_HOST >> ~/.ssh/known_hosts
 
       - name: Sync API code
         run: |
@@ -32,7 +36,7 @@ jobs:
             --exclude='__pycache__' --exclude='*.pyc' \
             --exclude='.venv' --exclude='.env' \
             --exclude='certs/*.key.pem' \
-            ./ root@164.90.235.66:/opt/tetapi/api/
+            ./ root@$DEPLOY_HOST:/opt/tetapi/api/
 
       - name: Sync public certs
         run: |
@@ -42,11 +46,11 @@ jobs:
             certs/root_ca.cert.pem \
             certs/signing.cert.pem \
             certs/chain.cert.pem \
-            root@164.90.235.66:/opt/tetapi/api/certs/
+            root@$DEPLOY_HOST:/opt/tetapi/api/certs/
 
       - name: Migrate + restart
         run: |
-          ssh -i ~/.ssh/tetapi_ed25519 root@164.90.235.66 bash << 'REMOTE'
+          ssh -i ~/.ssh/tetapi_ed25519 root@$DEPLOY_HOST bash << 'REMOTE'
           set -e
           cd /opt/tetapi/api
           # rsync -p carries the runner's dir mode (755) onto certs/; the *.key.pem
