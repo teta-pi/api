@@ -25,6 +25,7 @@ from app.models.device import Device
 from app.models.media import Media
 from app.models.user import User
 from app.models.verification_event import VerificationEvent
+from app.services.trust_level import recompute_level_by_id
 from app.schemas.media import (
     DeviceListResponse,
     DeviceMediaUploadResponse,
@@ -68,21 +69,8 @@ async def _get_device(
 
 
 async def _read_capped(file: UploadFile) -> bytes:
-    """The upload's bytes, or 413 if it is over `max_media_upload_bytes` (1.37).
-
-    Starlette has already spooled the multipart body (nginx caps it at 50M),
-    but nothing stopped the handler reading all of it into memory. Check the
-    spooled size first, then read at most cap+1 bytes so a missing/lying size
-    can't get past either.
-    """
-    cap = settings.max_media_upload_bytes
-    size = getattr(file, "size", None)
-    if size is not None and size > cap:
-        raise HTTPException(status_code=413, detail="File too large")
-    content = await file.read(cap + 1)
-    if len(content) > cap:
-        raise HTTPException(status_code=413, detail="File too large")
-    return content
+    """Media upload bytes, capped at `max_media_upload_bytes` (413 over it, 1.37)."""
+    return await media_files.read_capped(file, settings.max_media_upload_bytes)
 
 
 async def _get_owned_block(db: AsyncSession, block_id: uuid.UUID, current_user: User) -> Block:
@@ -472,7 +460,14 @@ async def delete_media(
         raise HTTPException(status_code=403, detail="Not your media")
 
     storage_url = media.storage_url
+    block_id = media.block_id
     await db.delete(media)
+    # 1.38: deleting the only confirmed capture can lower the level.
+    business_id = (
+        await db.execute(select(Block.business_id).where(Block.id == block_id))
+    ).scalar_one_or_none()
+    if business_id:
+        await recompute_level_by_id(db, business_id)
     # Commit first: the file goes only once the row is durably gone, so a
     # failed delete never loses the bytes of media that still exists (S-36).
     await db.commit()

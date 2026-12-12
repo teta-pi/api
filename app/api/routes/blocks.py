@@ -17,6 +17,7 @@ from app.models.user import User
 from app.schemas.block import BlockCreate, BlockOut, BlockReorder, BlockUpdate, MediaOut
 from app.services import media_files
 from app.services.ai import block_embedding_text, generate_embedding
+from app.services.trust_level import recompute_level_by_id
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/businesses/{business_id}/blocks", tags=["blocks"])
@@ -288,6 +289,9 @@ async def delete_block(
     storage_urls = (
         await db.execute(select(Media.storage_url).where(Media.block_id == block_id))
     ).scalars().all()
+    business_id = block.business_id
     await db.delete(block)
+    # 1.38: the block's media may have been what held the level up.
+    await recompute_level_by_id(db, business_id)
     await db.commit()
     await media_files.unlink_unreferenced(db, storage_urls)

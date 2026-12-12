@@ -11,6 +11,7 @@ celery_app = Celery(
         "app.workers.tasks.bitcoin",
         "app.workers.tasks.ai",
         "app.workers.tasks.twira",
+        "app.workers.tasks.trust_level",
     ],
 )
 
@@ -35,4 +36,7 @@ celery_app.conf.beat_schedule = {
     "btc-confirmations": {"task": "check_bitcoin_confirmations", "schedule": 60 * 60},
     # 6.8 QA: resubmit media whose OTS proof was never stored (self-heals)
     "btc-resubmit-missing": {"task": "resubmit_missing_bitcoin_proofs", "schedule": 15 * 60},
+    # 1.38: safety net for the canonical trust level — recompute every row,
+    # log drift (writers recompute on the event; drift means one was missed)
+    "trust-level-reconcile": {"task": "reconcile_verification_levels", "schedule": 60 * 60},
 }

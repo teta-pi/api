@@ -44,6 +44,7 @@ def _biz(blocks: list[bool]) -> SimpleNamespace:
         slug="fixture",
         description=None,
         verification_level="none",
+        registry_status="unverified",
         country=None,
         registry_id=None,
         registry_data=None,

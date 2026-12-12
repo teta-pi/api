@@ -26,6 +26,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user, require_admin
 from app.api.routes.admin import _audit
 from app.api.routes.blocks import _get_owned_business, packs_url
+from app.core import ratelimit
+from app.core.config import settings
 from app.core.database import get_db
 from app.models.business import Business
 from app.models.pack import ORDER_STATUSES, BlockPack, PackOrder
@@ -149,8 +151,18 @@ async def create_order(
     current_user: User = Depends(get_current_user),
 ) -> OrderCreated:
     """Owner of the entity only (403 otherwise). With the manual provider the
-    order is created `pending` and `checkout.redirect_url` is null."""
+    order is created `pending` and `checkout.redirect_url` is null.
+
+    Guards (1.36b): per-user Redis limit (429; fails open on a Redis outage,
+    since the per-entity pending cap in the service is the hard bound), then
+    at most settings.max_pending_orders_per_entity pending orders (409)."""
     business = await _get_owned_business(business_id, current_user, db)
+    await ratelimit.enforce(
+        f"ratelimit:pack_orders:user:{current_user.id}",
+        limit=settings.rate_limit_pack_orders,
+        window_seconds=settings.rate_limit_pack_orders_window_seconds,
+        fail_open=True,
+    )
     try:
         order, checkout, created = await order_svc.create_order(
             db, business, current_user, payload.pack_id, payload.idempotency_key

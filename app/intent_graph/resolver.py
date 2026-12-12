@@ -9,19 +9,12 @@ from app.core.config import settings
 from app.models.business import Business, EntityType
 from app.models.block import Block
 from app.intent_graph.schema import Intent, IntentResolution
+from app.services.trust_level import LEVEL_WEIGHTS  # one table for all rankers (1.38)
 
 # Common location tokens to strip from query before name matching
 _LOCATION_PREFIXES = re.compile(
     r"\b(in|near|around|from|at|based in)\b", re.IGNORECASE
 )
-
-LEVEL_WEIGHTS = {
-    "none": 0.0,
-    "registry": 0.3,
-    "partial": 0.6,
-    "full": 0.9,
-    "live": 1.0,
-}
 
 
 def _extract_location(query: str) -> tuple[str, Optional[str]]:
