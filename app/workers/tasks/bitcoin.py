@@ -120,8 +120,10 @@ def check_bitcoin_confirmations() -> dict:
 async def _check_confirmations_async() -> dict:
     from sqlalchemy import select
     from app.core.database import AsyncSessionLocal
+    from app.models.block import Block
     from app.models.media import Media
     from app.services.bitcoin import verify_proof
+    from app.services.trust_level import recompute_level_by_id
 
     async with AsyncSessionLocal() as db:
         result = await db.execute(
@@ -145,6 +147,13 @@ async def _check_confirmations_async() -> dict:
                     if verification["confirmed"]:
                         m.bitcoin_confirmed = True
                         m.bitcoin_block = verification["bitcoin_block"]
+                        # 1.38: a confirmed timestamp raises the entity to
+                        # `partial` — store it now, not on some later write.
+                        business_id = (
+                            await db.execute(select(Block.business_id).where(Block.id == m.block_id))
+                        ).scalar_one_or_none()
+                        if business_id:
+                            await recompute_level_by_id(db, business_id)
                     await db.commit()
             if verification["confirmed"]:
                 confirmed += 1

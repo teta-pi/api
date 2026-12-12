@@ -9,30 +9,18 @@ from app.core.database import get_db
 from app.models.business import Business
 from app.models.block import Block
 from app.schemas.business import BusinessSearchResult
+from app.services.trust_level import LEVEL_WEIGHTS, badges_for, levels_at_least
 
 router = APIRouter(prefix="/search", tags=["search"])
-
-LEVEL_WEIGHTS = {
-    "none": 0.0,
-    "registry": 0.3,
-    "partial": 0.6,
-    "full": 0.9,
-    "live": 1.0,
-}
-
-LEVEL_BADGES = {
-    "full": ["registry", "c2pa", "bitcoin_ts"],
-    "partial": ["registry", "bitcoin_ts"],
-    "registry": ["registry"],
-    "live": ["registry", "c2pa", "bitcoin_ts", "live"],
-    "none": [],
-}
-
 
 @router.get("", response_model=list[BusinessSearchResult])
 async def search_businesses(
     q: str = Query("", description="Natural language search query"),
-    level: Literal["any", "registry", "partial", "full"] = Query("any"),
+    level: Literal["any", "verified", "registry", "email", "domain", "partial", "full", "live"] = Query(
+        "any",
+        description="Minimum trust level (1.38): `verified` = anything above `none`; "
+        "`registry` and up are thresholds in services/trust_level.py::LEVEL_ORDER.",
+    ),
     country: str | None = Query(None),
     entity_type: str | None = Query(None, description="business | person | organization"),
     has_agent_endpoint: bool | None = Query(None),
@@ -51,8 +39,12 @@ async def search_businesses(
         .options(selectinload(Business.blocks).selectinload(Block.media))
     )
 
+    # 1.38: a minimum, not an exact match. MCP's verified_only sends
+    # level=registry, which used to drop every email/domain/partial/full
+    # entity — "verified only" found exactly the registry rows.
     if level != "any":
-        stmt = stmt.where(Business.verification_level == level)
+        floor = "registry" if level == "verified" else level
+        stmt = stmt.where(Business.verification_level.in_(levels_at_least(floor)))
     if country:
         stmt = stmt.where(Business.country == country.upper())
     if entity_type:
@@ -108,7 +100,7 @@ async def search_businesses(
             "slug": biz.slug,
             "description": biz.description,
             "verification_level": biz.verification_level,
-            "badges": LEVEL_BADGES.get(biz.verification_level, []),
+            "badges": badges_for(biz),
             "relevance_score": round(score, 3),
             "country": biz.country,
             # 6.4: only public blocks — a private block's existence is the
