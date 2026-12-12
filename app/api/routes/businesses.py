@@ -20,6 +20,7 @@ from app.models.block import Block
 from app.models.media import Media
 from app.models.user import User
 from app.models.verification_event import VerificationEvent
+from app.services.bitcoin import ots_proof_url
 from app.twira.provenance import current_btc_height
 from app.schemas.business import (
     AgentBusinessProfile,
@@ -845,7 +846,7 @@ async def get_proof(
                 bitcoin_proofs.append({
                     "media_id": str(m.id),
                     "bitcoin_block": m.bitcoin_block,
-                    "ots_proof_url": f"https://teta-pi.io/proofs/{m.id}.ots",
+                    "ots_proof_url": ots_proof_url(m),
                 })
 
     # Proof depth — read the Temporal Moat chronology (verification_events) so
