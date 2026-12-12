@@ -68,21 +68,8 @@ async def _get_device(
 
 
 async def _read_capped(file: UploadFile) -> bytes:
-    """The upload's bytes, or 413 if it is over `max_media_upload_bytes` (1.37).
-
-    Starlette has already spooled the multipart body (nginx caps it at 50M),
-    but nothing stopped the handler reading all of it into memory. Check the
-    spooled size first, then read at most cap+1 bytes so a missing/lying size
-    can't get past either.
-    """
-    cap = settings.max_media_upload_bytes
-    size = getattr(file, "size", None)
-    if size is not None and size > cap:
-        raise HTTPException(status_code=413, detail="File too large")
-    content = await file.read(cap + 1)
-    if len(content) > cap:
-        raise HTTPException(status_code=413, detail="File too large")
-    return content
+    """Media upload bytes, capped at `max_media_upload_bytes` (413 over it, 1.37)."""
+    return await media_files.read_capped(file, settings.max_media_upload_bytes)
 
 
 async def _get_owned_block(db: AsyncSession, block_id: uuid.UUID, current_user: User) -> Block:
