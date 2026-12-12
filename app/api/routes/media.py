@@ -286,15 +286,41 @@ async def serve_local_media(
     return FileResponse(path)
 
 
+async def _proof_visible(db: AsyncSession, media_id: uuid.UUID, current_user: User | None):
+    """(media, visible) for the by-UUID proof reads, or None if no such row on a block.
+
+    Same rule as S-8 / S-17: a row on a private block, or on an entity that
+    is not public+published, is visible to the entity owner only.
+    """
+    row = (
+        await db.execute(
+            select(Media, Block.is_public, Business.is_public, Business.is_published, Business.owner_id)
+            .join(Block, Media.block_id == Block.id)
+            .join(Business, Block.business_id == Business.id)
+            .where(Media.id == media_id)
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    media, block_public, entity_public, entity_published, owner_id = row
+    is_owner = current_user is not None and owner_id == current_user.id
+    return media, is_owner or bool(block_public and entity_public and entity_published)
+
+
 @router.get("/{media_id}/verify", response_model=MediaVerifyResponse)
 async def verify_media(
     media_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
+    current_user: User | None = Depends(get_optional_user),
 ) -> dict:
     result = await db.execute(select(Media).where(Media.id == media_id))
     media = result.scalar_one_or_none()
     if not media:
         raise HTTPException(status_code=404, detail="Media not found")
+    # Only link the .ots file for callers who can fetch it (1.34): the status
+    # fields below stay as they were, but a private row's link would 404.
+    seen = await _proof_visible(db, media_id, current_user)
+    link_visible = seen is not None and seen[1]
 
     # Gate on the config flag, not just the stored column: real C2PA
     # verification isn't implemented yet (known-issues §6.8), so a historical
@@ -309,7 +335,7 @@ async def verify_media(
         "bitcoin_status": "confirmed" if media.bitcoin_confirmed else "pending",
         "bitcoin_block": media.bitcoin_block,
         "bitcoin_confirmed_at": None,
-        "ots_proof_url": ots_proof_url(media),
+        "ots_proof_url": ots_proof_url(media) if link_visible else None,
     }
 
 
@@ -329,20 +355,10 @@ async def get_media_ots_proof(
     owner-only. Everyone else gets 404 — as for an unknown id or a row with no
     confirmed proof — so a guessed UUID confirms nothing.
     """
-    row = (
-        await db.execute(
-            select(Media, Block.is_public, Business.is_public, Business.is_published, Business.owner_id)
-            .join(Block, Media.block_id == Block.id)
-            .join(Business, Block.business_id == Business.id)
-            .where(Media.id == media_id)
-        )
-    ).one_or_none()
-    if row is None:
+    seen = await _proof_visible(db, media_id, current_user)
+    if seen is None or not seen[1]:
         raise HTTPException(status_code=404, detail="Proof not found")
-    media, block_public, entity_public, entity_published, owner_id = row
-    is_owner = current_user is not None and owner_id == current_user.id
-    if not is_owner and not (block_public and entity_public and entity_published):
-        raise HTTPException(status_code=404, detail="Proof not found")
+    media = seen[0]
     # Pending, or bytes that don't package: never serve a file that would
     # fail `ots verify` (and ots_proof_url never emitted a link to it).
     content = detached_ots(media.bitcoin_proof, media.original_hash) if media.bitcoin_confirmed else None

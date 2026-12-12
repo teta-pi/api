@@ -204,3 +204,61 @@ async def test_no_servable_proof_is_404(row):
     with pytest.raises(HTTPException) as exc:
         await _get(row)
     assert exc.value.status_code == 404
+
+
+# ── GET /media/{id}/verify links the file only for callers who can fetch it ──
+#
+# Found in the 1.34 live proof: /verify has no visibility gate (its status
+# fields are unchanged here), so it handed anonymous callers links to private
+# rows' files, which correctly 404. "Every emitted ots_proof_url returns 200"
+# needs the link itself to follow the file's visibility.
+
+
+class _VerifyResult:
+    def __init__(self, value):
+        self._value = value
+
+    def scalar_one_or_none(self):
+        return self._value
+
+    def one_or_none(self):
+        return self._value
+
+
+class _VerifySession:
+    def __init__(self, *values) -> None:
+        self.values = list(values)
+
+    async def execute(self, _stmt):
+        return _VerifyResult(self.values.pop(0))
+
+
+async def _verify(media, row, user=None):
+    return await media_route.verify_media(media.id, _VerifySession(media, row), user)
+
+
+@pytest.mark.asyncio
+async def test_verify_links_public_media():
+    m = _media()
+    out = await _verify(m, _row(m))
+    assert out["ots_proof_url"] == bitcoin_service.ots_proof_url(m)
+    assert out["bitcoin_status"] == "confirmed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("visibility", [{"block_public": False}, {"entity_public": False}, {"entity_published": False}])
+async def test_verify_hides_private_link_from_others_not_the_owner(visibility):
+    owner = _User()
+    m = _media()
+    row = _row(m, owner_id=owner.id, **visibility)
+    for caller in (None, _User()):
+        out = await _verify(m, row, caller)
+        assert out["ots_proof_url"] is None
+        assert out["bitcoin_status"] == "confirmed"  # status fields unchanged
+    assert (await _verify(m, row, owner))["ots_proof_url"] == bitcoin_service.ots_proof_url(m)
+
+
+@pytest.mark.asyncio
+async def test_verify_blockless_media_has_no_link():
+    m = _media()
+    assert (await _verify(m, None))["ots_proof_url"] is None
