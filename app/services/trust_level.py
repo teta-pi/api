@@ -117,6 +117,28 @@ def compute_level_from(business: Business, method_events: set[str]) -> str:
     return "none"
 
 
+def explain_level(business: Business, method_events: set[str]) -> str:
+    """Human-readable reason for compute_level_from's answer — for the backfill
+    dry run, so a reviewer sees WHY an entity moves (ids/slugs/facts only)."""
+    media = list(_media(business))
+    btc = sum(1 for m in media if m.bitcoin_confirmed)
+    c2pa = sum(1 for m in media if m.c2pa_verified)
+    parts = [f"btc_confirmed_media={btc}"]
+    parts.append(f"c2pa_media={c2pa}" + ("" if settings.c2pa_verification_enabled else " (c2pa disabled)"))
+    if business.registry_status == "verified":
+        legal = (business.registry_data or {}).get("legal_name")
+        score = (
+            round(fuzz.token_sort_ratio(_normalize_name(business.name), _normalize_name(legal)))
+            if legal else None
+        )
+        verdict = "counts" if registry_match_counts(business) else f"ignored (<{REGISTRY_NAME_MIN_SCORE})"
+        parts.append(f"registry verified, legal_name={legal!r} score={score} {verdict}")
+    else:
+        parts.append(f"registry_status={business.registry_status}")
+    parts.append("events=" + (",".join(sorted(method_events)) or "none"))
+    return "; ".join(parts)
+
+
 async def compute_level(db: AsyncSession, business: Business) -> str:
     """`business.blocks`/`.media` must already be loaded by the caller."""
     events = set(

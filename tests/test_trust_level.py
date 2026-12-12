@@ -35,7 +35,7 @@ def _entity(name="Fixture", *, registry_status="unverified", legal_name=None,
         id=uuid.uuid4(), entity_type="business", name=name, slug=slug,
         description=None, country=None, registry_id=None,
         registry_status=registry_status, registry_data=registry_data,
-        verification_level=level, ai_categories=None, agent_endpoint=None,
+        verification_level=level, ai_categories=None, is_public=True, is_published=True, agent_endpoint=None,
         agent_endpoint_verified=False, claim_status="self_registered",
         legal_entity_id=None, created_at=__import__("datetime").datetime(2026, 7, 4),
         blocks=[SimpleNamespace(is_public=public_blocks, media=list(media), order=0,
@@ -271,3 +271,17 @@ async def test_reconcile_fixes_drift(monkeypatch):
     assert {c[1] for c in out["changes"]} == {"tetakta", "pi-cam-test"}
     assert (tet.verification_level, fake.verification_level, ok.verification_level) == ("partial", "none", "domain")
     assert _S.committed
+    reasons = {r[0]: r[4] for r in dry["report"]}
+    assert set(reasons) == {"tetakta", "pi-cam-test", "lastivka"}  # all visible
+    assert "btc_confirmed_media=2" in reasons["tetakta"]
+    assert "legal_name='TEST DA'" in reasons["pi-cam-test"] and "ignored" in reasons["pi-cam-test"]
+    assert "domain_verified" in reasons["lastivka"]
+
+
+def test_reconcile_issues_no_per_row_queries_or_network():
+    import inspect
+    from app.workers.tasks import trust_level as task
+
+    src = inspect.getsource(task.reconcile_all)
+    assert "verify_business_in_registry" not in src and "httpx" not in src
+    assert src.count("db.execute(") == 2  # businesses (+selectin) and events, batched

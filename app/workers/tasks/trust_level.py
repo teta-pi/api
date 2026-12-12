@@ -6,7 +6,8 @@ safety net for a writer that was missed, and logs how many had drifted (a
 non-zero drift after the 1.38 backfill means a writer needs a recompute call).
 
 Backfill, owner-run on the server (boots/tools/recompute-trust-levels-1.38.sh):
-    python -m app.workers.tasks.trust_level            # dry run, prints diffs
+    python -m app.workers.tasks.trust_level            # dry run: per visible entity
+                                                       # slug | stored -> computed | reason
     python -m app.workers.tasks.trust_level --apply    # writes them
 """
 
@@ -27,7 +28,7 @@ async def reconcile_all(apply: bool) -> dict:
     from app.models.block import Block
     from app.models.business import Business
     from app.models.verification_event import VerificationEvent
-    from app.services.trust_level import METHOD_EVENT_TYPES, compute_level_from
+    from app.services.trust_level import METHOD_EVENT_TYPES, compute_level_from, explain_level
 
     async with AsyncSessionLocal() as db:
         businesses = (
@@ -45,9 +46,16 @@ async def reconcile_all(apply: bool) -> dict:
         ).all():
             events.setdefault(entity_id, set()).add(event_type)
 
+        # Stored facts only — 3 queries for all rows, no registry or network
+        # call per row (1-vCPU box; manager condition on 1.38).
         changes = []
+        report = []
         for b in businesses:
-            level = compute_level_from(b, events.get(b.id, set()))
+            ev = events.get(b.id, set())
+            level = compute_level_from(b, ev)
+            visible = bool(b.is_public and b.is_published)
+            if visible or b.verification_level != level:
+                report.append((b.slug, visible, b.verification_level, level, explain_level(b, ev)))
             if b.verification_level != level:
                 changes.append((str(b.id), b.slug, b.verification_level, level))
                 if apply:
@@ -57,7 +65,10 @@ async def reconcile_all(apply: bool) -> dict:
         else:
             await db.rollback()
 
-    return {"checked": len(businesses), "drifted": len(changes), "applied": apply, "changes": changes}
+    return {
+        "checked": len(businesses), "drifted": len(changes), "applied": apply,
+        "changes": changes, "report": report,
+    }
 
 
 @celery_app.task(name="reconcile_verification_levels")
@@ -72,6 +83,12 @@ def reconcile_verification_levels() -> dict:
 if __name__ == "__main__":
     apply = "--apply" in sys.argv[1:]
     out = asyncio.run(reconcile_all(apply=apply))
+    # Every visible entity (changed or not) + every hidden one that changes.
+    print("slug | visibility | stored -> computed | reason")
+    for slug, visible, old, new, reason in sorted(out["report"], key=lambda r: (not r[1], r[0])):
+        mark = "" if old == new else "   <== CHANGES"
+        print(f"{slug} | {'public' if visible else 'hidden'} | {old} -> {new} | {reason}{mark}")
+    # Rollback material: one line per changed row (id, slug, old, new).
     for entity_id, slug, old, new in out["changes"]:
-        print(f"{entity_id}\t{slug}\t{old} -> {new}")
+        print(f"CHANGE\t{entity_id}\t{slug}\t{old}\t{new}")
     print(f"checked={out['checked']} drifted={out['drifted']} applied={out['applied']}")
