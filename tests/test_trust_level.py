@@ -39,7 +39,7 @@ def _entity(name="Fixture", *, registry_status="unverified", legal_name=None,
         agent_endpoint_verified=False, claim_status="self_registered",
         legal_entity_id=None, created_at=__import__("datetime").datetime(2026, 7, 4),
         blocks=[SimpleNamespace(is_public=public_blocks, media=list(media), order=0,
-                                title="Pi CAM Captures", description=None)],
+                                title="Pi CAM Captures", description=None, kind="device")],
     )
 
 
