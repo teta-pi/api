@@ -17,7 +17,7 @@ Auth via `Authorization: Bearer <JWT|pk_live_…>`; deps in `api/app/api/deps.py
 | POST | `/auth/logout-all` | bump token_version, return fresh JWT |
 | POST | `/auth/delete-account` | GDPR self-erasure; admins can't |
 | POST | `/auth/personal-api-key` | generate/rotate `pk_live_…` |
-| POST | `/auth/avatar` | upload PNG/JPEG/WebP ≤2MB |
+| POST | `/auth/avatar` | upload PNG/JPEG/WebP ≤2MB (bounded read, 413 over it — 1.37b) |
 | GET | `/auth/me` | account summary |
 
 Session tokens: HS256 over the symmetric `SECRET_KEY`, minted and verified in
@@ -125,6 +125,16 @@ install, which is not `pip install .`.
     the blocks it already uses — the owner deletes blocks first. No force.
 - `routes/media.py` — `/media/upload` (JWT), `/media/device-upload` (api_key),
   local storage under `UPLOAD_DIR`, served at `/media/local/{id}/{name}`.
+  **Upload ownership + size cap (1.37).** `/media/upload` loads the form's
+  `block_id` and its entity before it reads, hashes, stores or OTS-queues
+  anything: missing block → 404, someone else's → 403 (same rule as the block
+  writes, via `routes/blocks._get_owned_business`). Before 1.37 any account
+  could attach media to any entity's block. Both upload routes refuse a file
+  over `settings.max_media_upload_bytes` (50 MB, = nginx `client_max_body_size`)
+  with 413 before reading it into memory. `POST /devices/register` no longer
+  returns the key of a live device paired to another entity when its
+  fingerprint is presented with a QR token for a different entity (409); a
+  revoked device may re-pair to the new entity with a fresh key.
   **Files follow their rows (1.35, S-36).** `GET /media/local/{id}/{name}`
   serves a file only while `media.storage_url` or `users.avatar_url` holds that
   exact URL (indexed lookups, migration 018); a file on disk with no row is 404.
@@ -173,7 +183,11 @@ install, which is not `pip install .`.
   lookup (see `docs/registries.md`).
 - `routes/intent.py` — `POST /resolve-intent`: TWIRA-ranked (falls back to keyword
   when no embeddings), returns per-component breakdown + first_verified_at.
-- `routes/endpoint_verification.py` — `/verify-endpoint`.
+- `routes/endpoint_verification.py` — `/verify-endpoint`. With `entity_id`, a private or
+  unpublished entity is the same 404 as an unknown one for non-owners (before
+  any outbound fetch). Only the owner may change `agent_endpoint`; anyone else
+  (e.g. the MCP service account) may only set `agent_endpoint_verified` when
+  the checked URL is exactly the stored one (1.37b).
 
 ## Claims (waitlist) — `routes/claims.py`
 `POST /claim` (201 + position, 409 idempotent, rate-limit 5/min/IP),

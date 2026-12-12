@@ -69,6 +69,13 @@ class Settings(BaseSettings):
     rate_limit_pack_orders: int = 20
     rate_limit_pack_orders_window_seconds: int = 3600
 
+    # 1.37 — app-side cap on one uploaded media file (POST /media/upload and
+    # /media/device-upload). Same value as nginx `client_max_body_size 50M` on
+    # the api vhost, so no upload nginx lets through today starts failing; the
+    # point is that the app no longer relies on nginx alone and never reads an
+    # oversize file into memory. Over it → 413 before file.read().
+    max_media_upload_bytes: int = 50 * 1024 * 1024
+
     # Rate limiting (S-10, app/core/ratelimit.py). Values unchanged from the
     # per-process limiters they replace — this task only moves where the
     # counter lives, not what it's set to. docs/api.md "Rate limiting" has

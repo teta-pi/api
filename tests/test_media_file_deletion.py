@@ -255,7 +255,7 @@ async def test_avatar_replace_removes_old_file(upload_dir) -> None:
     class _Upload:
         content_type = "image/png"
 
-        async def read(self):
+        async def read(self, size: int = -1):
             return b"\x89PNG new face"
 
     db = _Store()
