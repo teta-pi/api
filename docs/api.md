@@ -103,6 +103,20 @@ install, which is not `pip install .`.
   failed unlink is retried 3x, then logged at ERROR; the file is already
   unservable, and the owner-run orphan sweep removes it. Shared helpers:
   `app/services/media_files.py`.
+  **Bitcoin proof file (1.34).** `GET /media/{id}/proof.ots` returns the
+  media's OpenTimestamps proof as a standard detached `.ots` file, checkable
+  with `ots verify -d <original_hash> <id>.ots` against any Bitcoin node. It is
+  built on request: `media.bitcoin_proof` stores a bare serialized `Timestamp`
+  rooted at the file's SHA-256, and `services/bitcoin.detached_ots()` adds the
+  detached-file header (magic, version, sha256 op, `original_hash`). Only
+  served when the row is `bitcoin_confirmed` and the bytes parse completely
+  with a Bitcoin block-header attestation, so a file that would fail
+  `ots verify` is never served. Visibility matches the other by-UUID reads:
+  a private block, or an entity that is not public+published, is owner-only
+  (others get 404). `ots_proof_url` in `/businesses/{id}/proof` and
+  `/media/{id}/verify` comes from one builder, `services/bitcoin.ots_proof_url()`
+  (`settings.api_url` + this path), which returns `null` when there is nothing
+  to serve.
   `c2pa_verified` is gated behind `settings.c2pa_verification_enabled` (default
   `False`, `app/core/config.py`) — until real C2PA manifest verification
   exists, `verify_pi_camera_signature()` is only a substring match on a
