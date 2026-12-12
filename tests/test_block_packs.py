@@ -107,6 +107,18 @@ def _order(status: str = "pending", blocks: int = 10, user_id=None) -> PackOrder
     )
 
 
+@pytest.fixture
+def no_ratelimit(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Record ratelimit.enforce calls instead of hitting Redis."""
+    calls: list = []
+
+    async def _enforce(key, **kwargs):
+        calls.append((key, kwargs))
+
+    monkeypatch.setattr(packs_route.ratelimit, "enforce", _enforce)
+    return calls
+
+
 def _integrity() -> IntegrityError:
     return IntegrityError("INSERT", {}, Exception("duplicate key"))
 
@@ -243,13 +255,14 @@ async def test_non_owner_cannot_order_or_read_allowance() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_order_is_pending_manual_with_price_snapshot() -> None:
+async def test_create_order_is_pending_manual_with_price_snapshot(no_ratelimit: list) -> None:
     from app.api.routes.packs import OrderCreate
 
     owner = _User()
     business = Business(id=uuid.uuid4(), owner_id=owner.id)
-    # business lookup, pack lookup, then allowance (sums, usage).
-    db = _Session(business, _pack("pack_100", 100, 4900), (0, 0), 3)
+    # business lookup, pack lookup, business row lock, pending count, then
+    # allowance (sums, usage).
+    db = _Session(business, _pack("pack_100", 100, 4900), None, 0, (0, 0), 3)
     resp = Response()
     out = await packs_route.create_order(
         business_id=business.id,
@@ -272,7 +285,7 @@ async def test_create_order_is_pending_manual_with_price_snapshot() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_order_same_idempotency_key_returns_same_order() -> None:
+async def test_create_order_same_idempotency_key_returns_same_order(no_ratelimit: list) -> None:
     from app.api.routes.packs import OrderCreate
 
     owner = _User()
@@ -307,7 +320,7 @@ async def test_idempotency_key_reused_for_other_pack_is_409() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_order_unknown_or_inactive_pack_is_404() -> None:
+async def test_create_order_unknown_pack_is_404() -> None:
     owner = _User()
     business = Business(id=uuid.uuid4(), owner_id=owner.id)
     with pytest.raises(order_svc.OrderError) as exc:
@@ -319,11 +332,106 @@ async def test_create_order_unknown_or_inactive_pack_is_404() -> None:
 async def test_create_order_concurrent_duplicate_key_is_409() -> None:
     owner = _User()
     business = Business(id=uuid.uuid4(), owner_id=owner.id)
-    db = _Session(None, _pack(), flush_error=_integrity())
+    db = _Session(None, _pack(), None, 0, flush_error=_integrity())
     with pytest.raises(order_svc.OrderError) as exc:
         await order_svc.create_order(db, business, owner, "pack_10", "click-abcdef12")
     assert exc.value.status_code == 409
     assert db.rollbacks == 1
+
+
+@pytest.mark.asyncio
+async def test_create_order_inactive_pack_is_409() -> None:
+    owner = _User()
+    business = Business(id=uuid.uuid4(), owner_id=owner.id)
+    retired = _pack()
+    retired.active = False
+    db = _Session(retired)
+    with pytest.raises(order_svc.OrderError) as exc:
+        await order_svc.create_order(db, business, owner, "pack_10")
+    assert exc.value.status_code == 409
+    assert exc.value.detail["pack_id"] == "pack_10"
+    assert not [o for o in db.added if isinstance(o, PackOrder)]
+
+
+@pytest.mark.asyncio
+async def test_pending_cap_blocks_fourth_open_order() -> None:
+    owner = _User()
+    business = Business(id=uuid.uuid4(), owner_id=owner.id)
+    limit = settings.max_pending_orders_per_entity
+    assert limit == 3
+    db = _Session(_pack(), None, limit)  # pack, row lock, pending count = 3
+    with pytest.raises(order_svc.OrderError) as exc:
+        await order_svc.create_order(db, business, owner, "pack_10")
+    assert exc.value.status_code == 409
+    assert exc.value.detail["pending"] == limit and exc.value.detail["limit"] == limit
+    assert not [o for o in db.added if isinstance(o, PackOrder)]
+
+
+@pytest.mark.asyncio
+async def test_pending_cap_allows_third_open_order() -> None:
+    owner = _User()
+    business = Business(id=uuid.uuid4(), owner_id=owner.id)
+    db = _Session(_pack(), None, settings.max_pending_orders_per_entity - 1)
+    order, _checkout, created = await order_svc.create_order(db, business, owner, "pack_10")
+    assert created and order.status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_idempotent_retry_is_not_blocked_by_pending_cap() -> None:
+    # The idempotency lookup returns before the cap is counted, so retrying
+    # the request that created the 3rd pending order still answers 200.
+    owner = _User()
+    business = Business(id=uuid.uuid4(), owner_id=owner.id)
+    existing = _order(user_id=owner.id)
+    existing.business_id = business.id
+    db = _Session(existing)  # nothing else queued: no pack lookup, no count
+    order, checkout, created = await order_svc.create_order(db, business, owner, "pack_10", "click-abcdef12")
+    assert order is existing and created is False and checkout is None
+
+
+@pytest.mark.asyncio
+async def test_create_order_is_rate_limited_per_user(no_ratelimit: list) -> None:
+    from app.api.routes.packs import OrderCreate
+
+    owner = _User()
+    business = Business(id=uuid.uuid4(), owner_id=owner.id)
+    db = _Session(business, _pack(), None, 0, (0, 0), 0)
+    await packs_route.create_order(
+        business_id=business.id,
+        payload=OrderCreate(pack_id="pack_10"),
+        response=Response(),
+        db=db,  # type: ignore[arg-type]
+        current_user=owner,  # type: ignore[arg-type]
+    )
+    ((key, kwargs),) = no_ratelimit
+    assert key == f"ratelimit:pack_orders:user:{owner.id}"
+    assert kwargs["limit"] == settings.rate_limit_pack_orders
+    assert kwargs["window_seconds"] == settings.rate_limit_pack_orders_window_seconds
+    # Fails open: the per-entity pending cap is the hard bound.
+    assert kwargs["fail_open"] is True
+
+
+@pytest.mark.asyncio
+async def test_rate_limited_order_is_429_before_any_db_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api.routes.packs import OrderCreate
+
+    async def _blocked(key, **kwargs):
+        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+
+    monkeypatch.setattr(packs_route.ratelimit, "enforce", _blocked)
+    owner = _User()
+    business = Business(id=uuid.uuid4(), owner_id=owner.id)
+    db = _Session(business)
+    with pytest.raises(HTTPException) as exc:
+        await packs_route.create_order(
+            business_id=business.id,
+            payload=OrderCreate(pack_id="pack_10"),
+            response=Response(),
+            db=db,  # type: ignore[arg-type]
+            current_user=owner,  # type: ignore[arg-type]
+        )
+    assert exc.value.status_code == 429
+    assert db.added == [] and db.commits == 0
 
 
 # ── Pay ──────────────────────────────────────────────────────────────────────

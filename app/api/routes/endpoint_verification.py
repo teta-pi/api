@@ -98,8 +98,8 @@ async def verify_endpoint(
     request: Request,
     payload: EndpointVerifyRequest,
     db: AsyncSession = Depends(get_db),
-    # `current_user` is intentionally unused below — this only gates "any
-    # active account", not ownership of `entity`. Since 2026-07-14 (the 1.7
+    # Any active account may run the checks. Ownership of `entity` matters
+    # only for visibility and for what gets written (1.37b, below). Since 2026-07-14 (the 1.7
     # SSRF fix) this made the route unreachable via MCP (known-issues.md:
     # "teta_verify_endpoint permanently broken, 401 on every call") — MCP has
     # no auth of its own. Fixed 2026-09 by minting a dedicated service
@@ -126,7 +126,12 @@ async def verify_endpoint(
             select(Business).where((Business.slug == payload.entity_id) | id_matches)
         )
         entity = result.scalar_one_or_none()
-        if not entity:
+        # 1.37b / S-17 rule: a private or unpublished entity is the owner's
+        # only — anyone else gets the same 404 as for an unknown id, before
+        # any outbound fetch, so the route is no existence oracle.
+        if not entity or not (
+            entity.owner_id == current_user.id or (entity.is_public and entity.is_published)
+        ):
             raise HTTPException(status_code=404, detail="Entity not found")
 
     async with httpx.AsyncClient() as client:
@@ -138,11 +143,19 @@ async def verify_endpoint(
             else False
         )
 
-    # If all checks pass and entity is known, persist the verified endpoint
+    # If all checks pass and entity is known, persist the verified endpoint.
+    # 1.37b: only the owner may change `agent_endpoint`. Anyone else (e.g. the
+    # MCP service account) may only confirm the owner's own declaration — the
+    # flag flips only when the checked URL is exactly the stored one, and the
+    # stored value is never rewritten (it used to be: any path on that host).
     if entity and is_active and belongs and consistent:
-        entity.agent_endpoint = payload.endpoint_url
-        entity.agent_endpoint_verified = True
-        await db.commit()
+        if entity.owner_id == current_user.id:
+            entity.agent_endpoint = payload.endpoint_url
+            entity.agent_endpoint_verified = True
+            await db.commit()
+        elif payload.endpoint_url == entity.agent_endpoint:
+            entity.agent_endpoint_verified = True
+            await db.commit()
 
     return {
         "endpoint": payload.endpoint_url,

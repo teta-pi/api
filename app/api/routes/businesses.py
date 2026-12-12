@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import uuid
 from datetime import datetime, timezone
 
@@ -600,7 +601,8 @@ async def opt_out_pre_verified(
         raise HTTPException(status_code=400, detail="Not an opt-out-eligible profile")
 
     expected_token = (business.pre_verified_source or {}).get("opt_out_token")
-    if not expected_token or token != expected_token:
+    # 1.37b: constant-time compare (was `!=`).
+    if not expected_token or not secrets.compare_digest(token.encode(), str(expected_token).encode()):
         raise HTTPException(status_code=403, detail="Invalid opt-out token")
 
     business.claim_status = "opted_out"
