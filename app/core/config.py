@@ -62,6 +62,12 @@ class Settings(BaseSettings):
     # 'manual' = an admin marks orders paid; no keys, no money handling.
     # Stripe (1.31) will be a second value.
     payment_provider: str = "manual"
+    # 1.36b — junk/abuse surface of POST /businesses/{id}/orders: at most this
+    # many `pending` orders per entity (409 above), plus a per-user Redis
+    # limit (fails open — the per-entity cap is the hard bound).
+    max_pending_orders_per_entity: int = 3
+    rate_limit_pack_orders: int = 20
+    rate_limit_pack_orders_window_seconds: int = 3600
 
     # Rate limiting (S-10, app/core/ratelimit.py). Values unchanged from the
     # per-process limiters they replace — this task only moves where the
