@@ -17,7 +17,7 @@ from app.api.routes.blocks import block_allowance, block_usage
 from app.core.config import settings
 from app.core.database import get_db, AsyncSessionLocal
 from app.models.business import Business
-from app.models.block import Block
+from app.models.block import BLOCK_KIND_DEVICE, Block
 from app.models.media import Media
 from app.models.user import User
 from app.models.verification_event import VerificationEvent
@@ -664,7 +664,7 @@ async def public_profile_by_slug(
                 # §6.8) — c2pa_verified never proved anything, see
                 # app/core/config.py::c2pa_verification_enabled.
                 "c2pa_verified": bool(m.c2pa_verified) and settings.c2pa_verification_enabled,
-                "device_upload": block.title == "Pi CAM Captures",
+                "device_upload": block.kind == BLOCK_KIND_DEVICE,
                 # 1.29 — real signal: the device's own ECDSA key signed this
                 # file's content. Independent of the still-fake c2pa_verified.
                 "device_signature_verified": m.device_signature_verified,
@@ -738,7 +738,7 @@ async def agent_preview(
                 # app/core/config.py::c2pa_verification_enabled.
                 "c2pa_verified": bool(m.c2pa_verified) and settings.c2pa_verification_enabled,
                 "c2pa_signer": m.c2pa_signer if settings.c2pa_verification_enabled else None,
-                "device_upload": block.title == "Pi CAM Captures",
+                "device_upload": block.kind == BLOCK_KIND_DEVICE,
                 "device_signature_verified": m.device_signature_verified,
                 "captured_at": m.captured_at.isoformat() if m.captured_at else None,
                 "bitcoin_confirmed": m.bitcoin_confirmed,

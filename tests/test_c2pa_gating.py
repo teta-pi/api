@@ -27,6 +27,9 @@ class _Result:
     def scalar_one_or_none(self):
         return self._row
 
+    def scalar_one(self):
+        return self._row
+
 
 class _StubSession:
     """Queues rows for execute() in call order; add()/flush() recorded/no-op."""
@@ -43,6 +46,16 @@ class _StubSession:
 
     async def flush(self) -> None:
         pass
+
+    def begin_nested(self):
+        class _Savepoint:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return _Savepoint()
 
 
 class _FakeUpload:
@@ -82,7 +95,7 @@ async def test_forged_manifest_does_not_verify_while_flag_disabled(monkeypatch) 
     monkeypatch.setattr(media_route, "_save_local", lambda content, filename: "local://x")
 
     dev = _device()
-    db = _StubSession(None)  # no existing "Pi CAM Captures" block → one is created
+    db = _StubSession(None, 0, 0)  # no device block yet (0 used, 0 granted) → one is created
     upload = _FakeUpload(b"not a real image", "evidence.txt", "text/plain")
 
     out = await media_route.device_upload_media(
@@ -99,6 +112,7 @@ async def test_forged_manifest_does_not_verify_while_flag_disabled(monkeypatch) 
 
     (block,) = [o for o in db.added if isinstance(o, Block)]
     assert block.title == "Pi CAM Captures"
+    assert block.kind == "device"
 
 
 @pytest.mark.asyncio
@@ -112,7 +126,7 @@ async def test_forged_manifest_verifies_once_flag_enabled(monkeypatch) -> None:
     monkeypatch.setattr(media_route, "_save_local", lambda content, filename: "local://x")
 
     dev = _device()
-    db = _StubSession(None)
+    db = _StubSession(None, 0, 0)
     upload = _FakeUpload(b"not a real image", "evidence.txt", "text/plain")
 
     out = await media_route.device_upload_media(

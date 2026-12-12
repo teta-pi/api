@@ -26,6 +26,7 @@ Docker container `tetapi-postgres` (image `pgvector/pgvector:pg16`).
 | 017 | `block_entitlements` (append-only trigger) — block-quota grants, roadmap 1.30/1.32 (see note below) |
 | 018 | indexes on `media.storage_url`, `users.avatar_url` (1.35, S-36 serve-side row check) |
 | 019 | `block_packs` (catalogue, seeded) + `pack_orders` + `block_entitlements.order_id` with partial UNIQUE `(order_id, granted_blocks > 0)` — roadmap 1.36 |
+| 020 | `blocks.kind` (`user`\|`device`, CHECK, default `user`) + partial UNIQUE `uq_blocks_device_per_business (business_id) WHERE kind='device'`; backfill marks, per entity with a device, the one "Pi CAM Captures" block with the most signature-verified media (tie: oldest, id) — roadmap 1.39 |
 
 ## Core tables
 - **users** — id, email (unique, plaintext for login/index), `full_name`
@@ -60,8 +61,9 @@ Docker container `tetapi-postgres` (image `pgvector/pgvector:pg16`).
   `email_verified`/`domain_verified` rows, so no new columns were needed for
   the two new methods.
 - **blocks** — id, business_id→businesses, title, description, order,
-  verification_status, is_public, `c2pa_manifest`(jsonb), `ots_proof`(bytea),
-  `embedding` vector(1536) + HNSW index.
+  verification_status, is_public, `kind` (`user` | `device`, 1.39 — only the
+  device-upload route writes `device`; at most one per entity),
+  `c2pa_manifest`(jsonb), `ots_proof`(bytea), `embedding` vector(1536) + HNSW index.
 - **media** — block_id, type, c2pa_verified/signer, bitcoin_confirmed/block, …
 - **claims** — email(unique), entity_type, ready_to_pay, source(jsonb),
   `position` (identity), created_at. View `claim_stats` = total/pay_ready/pct.
@@ -90,7 +92,8 @@ Docker container `tetapi-postgres` (image `pgvector/pgvector:pg16`).
   block allowance = `settings.included_block_allowance` (10, `app/core/config.py`)
   + `sum(granted_blocks)` over its rows — computed on read
   (`routes/blocks.py::block_allowance`), not stored on `businesses`. Enforced
-  only on `POST /businesses/{id}/blocks`; PATCH/DELETE/reorder are unaffected.
+  on `POST /businesses/{id}/blocks` and on the device path's first creation of
+  the Pi CAM block (1.39); PATCH/DELETE/reorder are unaffected.
   Model+route history calls this "1.30" (branch `session/1.30-block-quota`) but
   that number was already taken by the `bitcoin_confirmed` fix
   ([api PR #36](https://github.com/teta-pi/api/pull/36)/[#37](https://github.com/teta-pi/api/pull/37))

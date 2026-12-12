@@ -171,6 +171,9 @@ class _StubSession:
             def scalar_one_or_none(self):
                 return self._row
 
+            def scalar_one(self):
+                return self._row
+
         return _Result(self.rows.pop(0) if self.rows else None)
 
     def add(self, obj) -> None:
@@ -178,6 +181,16 @@ class _StubSession:
 
     async def flush(self) -> None:
         pass
+
+    def begin_nested(self):
+        class _Savepoint:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return _Savepoint()
 
 
 @pytest.mark.asyncio
@@ -268,7 +281,7 @@ async def test_device_upload_with_valid_signature_sets_device_signature_verified
         content_signature=sig,
         signature_alg=ALG,
         device=dev,
-        db=_StubSession(None),
+        db=_StubSession(None, 0, 0),  # no device block yet; 0 used, 0 granted
     )
     assert out["device_signature_verified"] is True
 
@@ -289,6 +302,6 @@ async def test_device_upload_with_forged_signature_is_unverified(monkeypatch) ->
         content_signature=base64.b64encode(b"forged").decode(),
         signature_alg=ALG,
         device=dev,
-        db=_StubSession(None),
+        db=_StubSession(None, 0, 0),  # no device block yet; 0 used, 0 granted
     )
     assert out["device_signature_verified"] is False

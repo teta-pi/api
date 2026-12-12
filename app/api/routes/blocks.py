@@ -10,7 +10,7 @@ from app.api.deps import get_current_user, get_optional_user
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.business import Business
-from app.models.block import Block
+from app.models.block import BLOCK_KIND_DEVICE, Block
 from app.models.block_entitlement import PACK_SIZES, BlockEntitlement
 from app.models.media import Media
 from app.models.user import User
@@ -52,6 +52,28 @@ def packs_url(business_id: uuid.UUID) -> str:
     return f"{settings.app_url}/profile/packs?entity={business_id}"
 
 
+async def ensure_block_capacity(db: AsyncSession, business_id: uuid.UUID) -> None:
+    """402 if the entity has no block left in its allowance.
+
+    The one gate every block-creating path goes through: POST /blocks and,
+    since 1.39, the device path's first creation of the Pi CAM block."""
+    used = await block_usage(db, business_id)
+    allowance = await block_allowance(db, business_id)
+    if used >= allowance:
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "message": "Block allowance reached. Buy a pack to add more blocks.",
+                "used": used,
+                "allowance": allowance,
+                # 1.36: explicit zero + where to buy (cabinet packs page).
+                "remaining": 0,
+                "packs_url": packs_url(business_id),
+                "next_pack": {"source": "pack_10", "blocks": PACK_SIZES["pack_10"]},
+            },
+        )
+
+
 def _block_out(block: Block) -> BlockOut:
     """Gate c2pa_verified/c2pa_signer on the config flag, not just the stored
     column (known-issues §6.8, security.md S-27): real C2PA verification
@@ -75,7 +97,7 @@ def _block_out(block: Block) -> BlockOut:
                 original_hash=m.original_hash,
                 c2pa_verified=bool(m.c2pa_verified) and settings.c2pa_verification_enabled,
                 c2pa_signer=m.c2pa_signer if settings.c2pa_verification_enabled else None,
-                device_upload=block.title == "Pi CAM Captures",
+                device_upload=block.kind == BLOCK_KIND_DEVICE,
                 device_signature_verified=m.device_signature_verified,
                 bitcoin_confirmed=m.bitcoin_confirmed,
                 bitcoin_block=m.bitcoin_block,
@@ -109,21 +131,7 @@ async def add_block(
 ) -> Block:
     await _get_owned_business(business_id, current_user, db)
 
-    used = await block_usage(db, business_id)
-    allowance = await block_allowance(db, business_id)
-    if used >= allowance:
-        raise HTTPException(
-            status_code=402,
-            detail={
-                "message": "Block allowance reached. Buy a pack to add more blocks.",
-                "used": used,
-                "allowance": allowance,
-                # 1.36: explicit zero + where to buy (cabinet packs page).
-                "remaining": 0,
-                "packs_url": packs_url(business_id),
-                "next_pack": {"source": "pack_10", "blocks": PACK_SIZES["pack_10"]},
-            },
-        )
+    await ensure_block_capacity(db, business_id)
 
     block = Block(
         business_id=business_id,
