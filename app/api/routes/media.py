@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 from app.api.deps import get_current_user, get_optional_user
+from app.api.routes.blocks import _get_owned_business
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.redis import get_redis
@@ -66,6 +67,40 @@ async def _get_device(
     return device
 
 
+async def _read_capped(file: UploadFile) -> bytes:
+    """The upload's bytes, or 413 if it is over `max_media_upload_bytes` (1.37).
+
+    Starlette has already spooled the multipart body (nginx caps it at 50M),
+    but nothing stopped the handler reading all of it into memory. Check the
+    spooled size first, then read at most cap+1 bytes so a missing/lying size
+    can't get past either.
+    """
+    cap = settings.max_media_upload_bytes
+    size = getattr(file, "size", None)
+    if size is not None and size > cap:
+        raise HTTPException(status_code=413, detail="File too large")
+    content = await file.read(cap + 1)
+    if len(content) > cap:
+        raise HTTPException(status_code=413, detail="File too large")
+    return content
+
+
+async def _get_owned_block(db: AsyncSession, block_id: uuid.UUID, current_user: User) -> Block:
+    """The block the caller is attaching media to — 404 if missing, 403 if not theirs (1.37).
+
+    Before 1.37 `POST /media/upload` took `block_id` from the form and never
+    looked at who owned it: any account could attach a file to any entity's
+    block, and it was then hashed, OTS-anchored and shown on that entity's
+    profile and proof. Same owner rule (and same 404/403 split) as every
+    other block write in routes/blocks.py, via its `_get_owned_business`.
+    """
+    block = (await db.execute(select(Block).where(Block.id == block_id))).scalar_one_or_none()
+    if not block:
+        raise HTTPException(status_code=404, detail="Block not found")
+    await _get_owned_business(block.business_id, current_user, db)
+    return block
+
+
 def _event_payload_hash(payload: dict) -> bytes:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).digest()
 
@@ -114,7 +149,7 @@ async def device_upload_media(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Upload media from a registered Pi CAM device using its api_key."""
-    content = await file.read()
+    content = await _read_capped(file)
     original_hash = hashlib.sha256(content).hexdigest()
     mime_type = file.content_type or "application/octet-stream"
 
@@ -219,7 +254,10 @@ async def upload_media(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    content = await file.read()
+    # Ownership first (1.37): nothing is read, hashed, written to disk or
+    # queued for OTS until the block is known to be the caller's.
+    block = await _get_owned_block(db, block_id, current_user)
+    content = await _read_capped(file)
     original_hash = hashlib.sha256(content).hexdigest()
     mime_type = file.content_type or "application/octet-stream"
 
@@ -242,7 +280,7 @@ async def upload_media(
             pass
 
     media = Media(
-        block_id=block_id,
+        block_id=block.id,
         type=type,
         storage_url=storage_url,
         original_hash=original_hash,
@@ -559,6 +597,21 @@ async def register_device(
         select(Device).where(Device.device_fingerprint == payload.device_fingerprint)
     )
     device = existing.scalar_one_or_none()
+
+    if device and device.business_id != business_id:
+        # 1.37: the fingerprint is not a secret (Pi CAM derives it from the
+        # public key), and this branch used to hand back the existing
+        # device's live api_key to whoever presented it with a QR token for
+        # *any* entity — i.e. take over another owner's paired camera and
+        # upload into their "Pi CAM Captures" block. A live device stays with
+        # its entity; one its owner (or the device itself) revoked may move
+        # to the entity whose owner minted this token.
+        if device.revoked_at is None and device.is_active and device.api_key:
+            raise HTTPException(
+                status_code=409,
+                detail="This device is paired to another entity — unlink it there first",
+            )
+        device.business_id = business_id
 
     if device:
         device.device_public_key = payload.device_public_key
