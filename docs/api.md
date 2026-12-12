@@ -141,7 +141,8 @@ install, which is not `pip install .`.
   (others get 404). `ots_proof_url` in `/businesses/{id}/proof` and
   `/media/{id}/verify` comes from one builder, `services/bitcoin.ots_proof_url()`
   (`settings.api_url` + this path), which returns `null` when there is nothing
-  to serve.
+  to serve. `/media/{id}/verify` (itself ungated) emits the link only to callers
+  allowed to fetch the file, so a private row's link is `null` for others.
   `c2pa_verified` is gated behind `settings.c2pa_verification_enabled` (default
   `False`, `app/core/config.py`) — until real C2PA manifest verification
   exists, `verify_pi_camera_signature()` is only a substring match on a
@@ -251,6 +252,15 @@ email control, reuses `email.py`'s Resend sender; `domain_ownership.py` — DNS
 TXT via DNS-over-HTTPS + `.well-known` file check; both used by
 `routes/businesses.py`'s `/verify/*` endpoints, no changes to `routes/auth.py`
 needed).
+
+**OTS submission is self-healing (6.8 QA fix).** Uploads enqueue
+`submit_bitcoin_timestamp` (`workers/tasks/bitcoin.py`). The task retries with
+backoff (1, 2, 4 min) when the calendars fail or the row is not committed yet
+(the upload routes enqueue before the request commits), and never overwrites a
+stored proof. The beat task `resubmit_missing_bitcoin_proofs` (every 15 min)
+resubmits up to 50 rows that still have `bitcoin_proof IS NULL` 15 min after
+upload. That covers lost tasks and backfills old rows. A backfilled proof
+attests the time of resubmission, not the upload time.
 
 ## Conventions
 - The Handelsregister lock is still **in-memory** → correct only under

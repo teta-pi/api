@@ -33,4 +33,6 @@ celery_app.conf.beat_schedule = {
     "twira-recompute": {"task": "twira_recompute_scores", "schedule": 24 * 60 * 60},
     # Existing: check pending media OTS confirmations hourly
     "btc-confirmations": {"task": "check_bitcoin_confirmations", "schedule": 60 * 60},
+    # 6.8 QA: resubmit media whose OTS proof was never stored (self-heals)
+    "btc-resubmit-missing": {"task": "resubmit_missing_bitcoin_proofs", "schedule": 15 * 60},
 }
