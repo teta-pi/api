@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     # 1.30 — everything free, pay only for extra blocks. 10 included forever;
     # packs are one-time-forever grants (block_entitlements), never expire.
     included_block_allowance: int = 10
+    # 1.36 — which PaymentProvider new pack orders use (app/services/payments).
+    # 'manual' = an admin marks orders paid; no keys, no money handling.
+    # Stripe (1.31) will be a second value.
+    payment_provider: str = "manual"
 
     # 1.37 — app-side cap on one uploaded media file (POST /media/upload and
     # /media/device-upload). Same value as nginx `client_max_body_size 50M` on

@@ -45,6 +45,12 @@ async def block_usage(db: AsyncSession, business_id: uuid.UUID) -> int:
     ).scalar_one()
 
 
+def packs_url(business_id: uuid.UUID) -> str:
+    """The cabinet's packs page for one entity (web 1.36). The 402 below and
+    GET /businesses/{id}/allowance both point here."""
+    return f"{settings.app_url}/profile/packs?entity={business_id}"
+
+
 def _block_out(block: Block) -> BlockOut:
     """Gate c2pa_verified/c2pa_signer on the config flag, not just the stored
     column (known-issues §6.8, security.md S-27): real C2PA verification
@@ -111,6 +117,9 @@ async def add_block(
                 "message": "Block allowance reached. Buy a pack to add more blocks.",
                 "used": used,
                 "allowance": allowance,
+                # 1.36: explicit zero + where to buy (cabinet packs page).
+                "remaining": 0,
+                "packs_url": packs_url(business_id),
                 "next_pack": {"source": "pack_10", "blocks": PACK_SIZES["pack_10"]},
             },
         )

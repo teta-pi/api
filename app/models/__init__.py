@@ -8,6 +8,7 @@ from app.models.verification_event import VerificationEvent
 from app.models.endpoint_probe import EndpointProbe
 from app.models.audit_log import AdminAuditLog
 from app.models.block_entitlement import BlockEntitlement
+from app.models.pack import BlockPack, PackOrder
 
 __all__ = [
     "User",
@@ -20,4 +21,6 @@ __all__ = [
     "EndpointProbe",
     "AdminAuditLog",
     "BlockEntitlement",
+    "BlockPack",
+    "PackOrder",
 ]

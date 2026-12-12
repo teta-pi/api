@@ -24,6 +24,8 @@ Docker container `tetapi-postgres` (image `pgvector/pgvector:pg16`).
 | 015 | `devices.revoked_at` + nullable `api_key` (device revocation) |
 | 016 | `media.device_signature_verified` |
 | 017 | `block_entitlements` (append-only trigger) — block-quota grants, roadmap 1.30/1.32 (see note below) |
+| 018 | indexes on `media.storage_url`, `users.avatar_url` (1.35, S-36 serve-side row check) |
+| 019 | `block_packs` (catalogue, seeded) + `pack_orders` + `block_entitlements.order_id` with partial UNIQUE `(order_id, granted_blocks > 0)` — roadmap 1.36 |
 
 ## Core tables
 - **users** — id, email (unique, plaintext for login/index), `full_name`
@@ -94,6 +96,26 @@ Docker container `tetapi-postgres` (image `pgvector/pgvector:pg16`).
   ([api PR #36](https://github.com/teta-pi/api/pull/36)/[#37](https://github.com/teta-pi/api/pull/37))
   — same collision pattern as roadmap rows 1.25/1.26 — so the infra roadmap/
   changelog row for this is **1.32**.
+- **block_packs** (migration 019, 1.36) — the purchasable catalogue as data:
+  id (`pack_10 | pack_100 | pack_1000`, also the `source` of the grant a paid
+  order writes), blocks, price_cents, currency, active, sort. Seeded with the
+  owner's prices (700 / 4900 / 14900 USD). A price/availability change is a
+  row change, never a code change.
+- **pack_orders** (migration 019, 1.36) — one purchase attempt: business_id,
+  user_id, pack_id, snapshots of blocks/amount_cents/currency, `status`
+  (CHECK `pending | paid | failed | cancelled | refunded`), `provider`
+  (`manual` today; Stripe 1.31 later) + `provider_ref` (UNIQUE per provider),
+  `idempotency_key` (UNIQUE per user), created/updated/paid/refunded_at. Not
+  append-only (it is a state machine), but every admin transition writes an
+  `admin_audit_log` row and every ledger effect is an append-only
+  `block_entitlements` row.
+- **block_entitlements.order_id** (migration 019) — nullable FK to the order
+  that produced the row. Partial UNIQUE index
+  `uq_block_entitlements_order_direction` on `(order_id, (granted_blocks > 0))
+  WHERE order_id IS NOT NULL`: an order writes at most ONE grant (+blocks,
+  source = pack id) and ONE reversal (−blocks, source `refund`). Paying or
+  refunding twice is refused by Postgres even if two requests race.
+  The allowance math is unchanged (`10 + SUM(granted_blocks)`, refunds net out).
 
 ## Conventions
 - UUID PKs (`gen_random_uuid()`), timezone-aware timestamps, `func.now()` defaults.
