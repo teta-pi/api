@@ -85,12 +85,37 @@ install, which is not `pip install .`.
   allowance — `settings.included_block_allowance` (10) + sum of the
   business's `block_entitlements` grants (docs/database.md). At/over the
   allowance it's `402` with a machine-readable body
-  (`{message, used, allowance, next_pack}`), never a bare 403. PATCH/DELETE
+  (`{message, used, allowance, remaining: 0, packs_url, next_pack}` —
+  `remaining`/`packs_url` since 1.36; `packs_url` is the cabinet's
+  `{app_url}/profile/packs?entity={id}`), never a bare 403. PATCH/DELETE
   /reorder are not gated — only creation counts against the quota. Helpers
   `block_usage`/`block_allowance` in this module are reused by
-  `GET /businesses/{id}` (owner view) and the admin grant endpoint. No Stripe
-  here — packs are granted via `POST /admin/entities/{id}/grant-blocks`
-  until session 1.31 wires real payment.
+  `GET /businesses/{id}` (owner view) and the admin grant endpoint. Packs are
+  bought through `routes/packs.py` (1.36, below); the admin comp path
+  `POST /admin/entities/{id}/grant-blocks` stays for support.
+- `routes/packs.py` — **block-pack purchase flow (1.36)**, provider-agnostic.
+  State machine + every pack ledger write live in
+  `app/services/payments/orders.py`; providers in `app/services/payments/`
+  (`PaymentProvider` protocol: `create_checkout`, `handle_webhook`, `refund`;
+  only `ManualProvider` today, chosen by `settings.payment_provider`). Stripe
+  (1.31) = one more provider + a webhook route calling the same
+  `mark_order_paid()`.
+  - `GET /packs` — **public**, active packs `{id, blocks, price_cents, currency}`.
+  - `GET /businesses/{id}/allowance` — owner only (403/404):
+    `{included, purchased, refunded, total, used, remaining, packs_url}`.
+  - `POST /businesses/{id}/orders` — owner only. Body `{pack_id,
+    idempotency_key?}`. 201 `{order, checkout: {redirect_url}, allowance}`;
+    the same key from the same user returns the existing order with 200 and
+    `checkout: null`. Manual provider: order is `pending`, `redirect_url` null.
+  - `GET /me/orders?business_id=` — caller's orders, newest first.
+  - `POST /me/orders/{id}/cancel` — own `pending` order → `cancelled`.
+  - Lifecycle: `pending → paid → refunded`, `pending → cancelled | failed`.
+    `paid` writes ONE `block_entitlements` row (+blocks, source = pack id,
+    `order_id`), `refunded` ONE compensating row (−blocks, source `refund`),
+    each in the same commit as the status change (row lock + DB unique index).
+  - **Refund rule**: only a `paid` order; rejected `409 {used, total_after,
+    blocks_to_remove}` if it would leave the entity's total allowance below
+    the blocks it already uses — the owner deletes blocks first. No force.
 - `routes/media.py` — `/media/upload` (JWT), `/media/device-upload` (api_key),
   local storage under `UPLOAD_DIR`, served at `/media/local/{id}/{name}`.
   **Files follow their rows (1.35, S-36).** `GET /media/local/{id}/{name}`
@@ -187,6 +212,14 @@ row plus the mandatory `admin_audit_log` entry (action
 `entities.grant_blocks`); no payment call here — manual/support comp path
 until Stripe (session 1.31) wires the real packs. Returns the entity's
 updated `blocks_used`/`blocks_allowance`.
+
+Pack orders (1.36, `routes/packs.py::admin_router`, all `require_admin` +
+`admin_audit_log` action `orders.<mark_paid|refund|cancel>`):
+`GET /admin/orders?status=&limit=` (with business_name, user_email),
+`POST /admin/orders/{id}/mark-paid` (manual provider: money confirmed
+off-platform → one ledger grant; already paid → 409),
+`POST /admin/orders/{id}/refund` (refund rule above),
+`POST /admin/orders/{id}/cancel`. Each returns `{order, allowance}`.
 
 `POST /admin/entities/bulk-preverify` (roadmap 1.11, GTM Phase 2 blocker) —
 body `{items: [{name, entity_type?, country?, description?, domain?,
