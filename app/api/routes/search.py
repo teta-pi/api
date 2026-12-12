@@ -111,7 +111,10 @@ async def search_businesses(
             "badges": LEVEL_BADGES.get(biz.verification_level, []),
             "relevance_score": round(score, 3),
             "country": biz.country,
-            "block_count": len(biz.blocks),
+            # 6.4: only public blocks — a private block's existence is the
+            # owner's business (same rule as /blocks and /preview), and the
+            # count is shown to anonymous callers and MCP agents.
+            "block_count": sum(1 for b in biz.blocks if b.is_public),
             "registry_id": biz.registry_id,
             "registry_data": biz.registry_data,
             "ai_categories": biz.ai_categories,
