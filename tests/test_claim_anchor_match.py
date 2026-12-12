@@ -65,7 +65,7 @@ def env(monkeypatch: pytest.MonkeyPatch):
     is stubbed so no Redis is needed."""
     business = _StubBusiness({"domain": "example-anchor.test", "opt_out_token": "x"})
     monkeypatch.setattr(biz, "_get_claimable_business", AsyncMock(return_value=business))
-    monkeypatch.setattr(biz, "_compute_verification_level", AsyncMock(return_value="domain"))
+    monkeypatch.setattr(biz, "recompute_level", AsyncMock(return_value="domain"))
     monkeypatch.setattr(
         biz.domain_ownership, "check_domain_verification", AsyncMock(return_value=(True, "dns_txt"))
     )

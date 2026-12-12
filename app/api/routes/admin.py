@@ -908,6 +908,10 @@ async def validate_entity(
             payload_hash=hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).digest(),
         )
     )
+    # 1.38: registry_status moved — store the canonical level with it.
+    from app.services.trust_level import recompute_level_by_id
+
+    await recompute_level_by_id(db, entity_id)
     await db.commit()
     await _audit(
         db, admin, "entities.validate", target_type="entity", target_id=str(entity_id),

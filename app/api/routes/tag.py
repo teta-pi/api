@@ -7,7 +7,6 @@ from sqlalchemy import String, cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.routes.businesses import _compute_verification_level
 from app.core import ratelimit
 from app.core.config import settings
 from app.core.database import get_db
@@ -124,7 +123,7 @@ async def wk_agent_card_json(entity_id: str, db: AsyncSession = Depends(get_db))
     if business is None:
         raise HTTPException(status_code=404, detail="Entity not found")
 
-    trust_level = await _compute_verification_level(db, business)
+    trust_level = business.verification_level  # canonical, stored (1.38)
     blocks = [
         {"title": b.title, "description": b.description}
         for b in sorted(business.blocks, key=lambda b: b.order)
@@ -152,7 +151,7 @@ async def wk_llms_txt(entity_id: str, db: AsyncSession = Depends(get_db)) -> Res
     if business is None:
         raise HTTPException(status_code=404, detail="Entity not found")
 
-    trust_level = await _compute_verification_level(db, business)
+    trust_level = business.verification_level  # canonical, stored (1.38)
     lines = [f"# {business.name}", ""]
     if business.description:
         lines += [f"> {business.description}", ""]

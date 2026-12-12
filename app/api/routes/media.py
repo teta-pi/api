@@ -25,6 +25,7 @@ from app.models.device import Device
 from app.models.media import Media
 from app.models.user import User
 from app.models.verification_event import VerificationEvent
+from app.services.trust_level import recompute_level_by_id
 from app.schemas.media import (
     DeviceListResponse,
     DeviceMediaUploadResponse,
@@ -437,7 +438,14 @@ async def delete_media(
         raise HTTPException(status_code=403, detail="Not your media")
 
     storage_url = media.storage_url
+    block_id = media.block_id
     await db.delete(media)
+    # 1.38: deleting the only confirmed capture can lower the level.
+    business_id = (
+        await db.execute(select(Block.business_id).where(Block.id == block_id))
+    ).scalar_one_or_none()
+    if business_id:
+        await recompute_level_by_id(db, business_id)
     # Commit first: the file goes only once the row is durably gone, so a
     # failed delete never loses the bytes of media that still exists (S-36).
     await db.commit()

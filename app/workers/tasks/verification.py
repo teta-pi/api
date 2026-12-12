@@ -21,19 +21,15 @@ def verify_registry_task(self, business_id: str, company_name: str, country: str
 async def _verify_registry_async(
     business_id: str, company_name: str, country: str | None
 ) -> dict:
-    from sqlalchemy import select
     from app.core.database import AsyncSessionLocal
-    from app.models.business import Business
     from app.services.registry import verify_business_in_registry
+    from app.services.trust_level import load_for_level, recompute_level
 
     results = await verify_business_in_registry(company_name, country)
     found = [r for r in results if r.found]
 
     async with AsyncSessionLocal() as db:
-        result = await db.execute(
-            select(Business).where(Business.id == uuid.UUID(business_id))
-        )
-        business = result.scalar_one_or_none()
+        business = await load_for_level(db, uuid.UUID(business_id))
         if not business:
             return {"status": "business_not_found"}
 
@@ -53,12 +49,12 @@ async def _verify_registry_async(
                 "address": r.address,
                 "verified_at": datetime.now(timezone.utc).isoformat(),
             }
-            if business.verification_level == "none":
-                business.verification_level = "registry"
             business.is_published = True
         else:
             business.registry_status = "multiple_matches"
 
+        # 1.38: the canonical computation, never a hand-set level.
+        await recompute_level(db, business)
         await db.commit()
 
     logger.info("Registry verification for %s: %s matches", business_id, len(found))

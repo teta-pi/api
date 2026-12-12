@@ -29,14 +29,12 @@ from app.schemas.business import (
     BusinessUpdate,
 )
 from app.services.registry import verify_business_in_registry
+from app.services.trust_level import recompute_level
 from app.services.verification import domain_ownership, email_control
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/businesses", tags=["businesses"])
 
-# Independent, optional verification methods (docs/verification-rework.md §2).
-# Each writes its own append-only verification_events row on success.
-_METHOD_EVENT_TYPES = {"email_verified", "domain_verified"}
 
 
 class EmailVerifyStartRequest(BaseModel):
@@ -64,8 +62,8 @@ async def _get_owned_business(
     db: AsyncSession, business_id: uuid.UUID, current_user: User
 ) -> Business:
     # blocks/media eager-loaded so callers can pass this straight into
-    # _compute_verification_level (its docstring requires them pre-loaded —
-    # async SQLAlchemy can't lazy-load outside an awaited context).
+    # trust_level.recompute_level (it needs them pre-loaded — async
+    # SQLAlchemy can't lazy-load outside an awaited context).
     result = await db.execute(
         select(Business)
         .where(Business.id == business_id)
@@ -111,50 +109,14 @@ def _slugify(name: str) -> str:
     return slug[:80]
 
 
-async def _compute_verification_level(db: AsyncSession, business: Business) -> str:
-    """Derived, not stored: reflects whichever independent method (registry,
-    email, domain) — or media provenance — currently holds for this entity.
-    `business.blocks`/`.media` must already be loaded by the caller."""
-    # Gated on the config flag, not just the stored column: real C2PA
-    # verification isn't implemented yet (known-issues §6.8) — see
-    # app/core/config.py::c2pa_verification_enabled.
-    has_c2pa = settings.c2pa_verification_enabled and any(
-        m.c2pa_verified
-        for block in business.blocks
-        for m in block.media
-    )
-    has_btc = any(
-        m.bitcoin_confirmed
-        for block in business.blocks
-        for m in block.media
-    )
-    if has_c2pa and has_btc:
-        return "full"
-    if has_btc:
-        return "partial"
-
-    if business.registry_status == "verified":
-        return "registry"
-
-    result = await db.execute(
-        select(VerificationEvent.event_type)
-        .where(
-            VerificationEvent.entity_id == business.id,
-            VerificationEvent.event_type.in_(_METHOD_EVENT_TYPES),
-        )
-        .limit(1)
-    )
-    verified_via = result.scalar_one_or_none()
-    if verified_via:
-        return verified_via.removesuffix("_verified")  # "email" | "domain"
-
-    return "none"
-
-
 async def _run_registry_verification(business_id: str, name: str, country: str | None) -> None:
     """Run registry verification inline (no Celery needed)."""
     async with AsyncSessionLocal() as session:
-        result = await session.execute(select(Business).where(Business.id == business_id))
+        result = await session.execute(
+            select(Business)
+            .where(Business.id == business_id)
+            .options(selectinload(Business.blocks).selectinload(Block.media))
+        )
         business = result.scalar_one_or_none()
         if not business:
             return
@@ -172,12 +134,14 @@ async def _run_registry_verification(business_id: str, name: str, country: str |
                     "address": best.address,
                     "country": (best.raw or {}).get("country") or country or "",
                 }
-                business.verification_level = "registry"
             else:
                 business.registry_status = "not_found"
         except Exception as e:
             logger.warning("Registry verification failed for %s: %s", business_id, e)
             business.registry_status = "not_found"
+        # 1.38: through the canonical computation — a fuzzy hit whose legal
+        # name is not the entity's name does not raise the level.
+        await recompute_level(session, business)
         await session.commit()
 
 
@@ -243,17 +207,9 @@ async def list_businesses(
         .order_by(Business.created_at.desc())
     )
     businesses = list(result.scalars().all())
-    # 1.8: compute for the response only — do not assign onto the tracked
-    # ORM instance, or get_db's unconditional end-of-request commit turns
-    # this read into a write (stale reads were the symptom; writing on every
-    # GET was the actual bug). The stored column is kept current by the
-    # write paths that can change it instead (see update_business above).
-    out = []
-    for b in businesses:
-        item = BusinessOut.model_validate(b)
-        item.verification_level = await _compute_verification_level(db, b)
-        out.append(item)
-    return out
+    # 1.38: the stored column is the canonical level (services/trust_level.py)
+    # — every write that can change it recomputes it, so reads just read it.
+    return [BusinessOut.model_validate(b) for b in businesses]
 
 
 @router.post("/{business_id}/publish", response_model=BusinessOut)
@@ -280,10 +236,7 @@ async def get_business(
 ) -> BusinessOut:
     business, is_owner = await _get_visible_business(db, business_id, current_user)
 
-    # 1.8: same as list_businesses — compute for the response, don't assign
-    # onto the tracked instance (that turns this GET into a DB write).
-    out = BusinessOut.model_validate(business)
-    out.verification_level = await _compute_verification_level(db, business)
+    out = BusinessOut.model_validate(business)  # stored level is canonical (1.38)
     # 1.30: quota is owner-only — never leaked to a public/non-owner read of
     # this same endpoint (see test_block_quota.py for the absence check).
     if is_owner:
@@ -322,7 +275,7 @@ async def update_business(
     # it, instead of relying on the next incidental GET to recompute it (the
     # old behavior also meant GET requests wrote to the DB — see get_business
     # below).
-    business.verification_level = await _compute_verification_level(db, business)
+    await recompute_level(db, business)
 
     await db.flush()
     await db.refresh(business)
@@ -388,7 +341,7 @@ async def confirm_email_verification_endpoint(
     )
     # 1.8: this is one of the writes that can actually raise the level
     # (none -> email) — persist it here rather than waiting for a GET to.
-    business.verification_level = await _compute_verification_level(db, business)
+    await recompute_level(db, business)
     await db.commit()
     return {"verified": True, "email": payload.email}
 
@@ -447,7 +400,7 @@ async def check_domain_verification_endpoint(
     )
     # 1.8: same as email confirm above — persist the level here, it's a real
     # write that can raise it (none -> domain).
-    business.verification_level = await _compute_verification_level(db, business)
+    await recompute_level(db, business)
     await db.commit()
     return {"verified": True, "domain": payload.domain, "method": method}
 
@@ -496,9 +449,16 @@ async def unlink_legal_entity(
 async def _get_claimable_business(db: AsyncSession, business_id: uuid.UUID) -> Business:
     """Unlike _get_owned_business: no owner check — the whole point of the
     claim flow is that the current owner is the system bulk-import account,
-    not the real one. Gated instead on claim_status."""
+    not the real one. Gated instead on claim_status.
+
+    blocks/media eager-loaded: a successful claim recomputes the level, and
+    async SQLAlchemy cannot lazy-load them (1.38)."""
     business = (
-        await db.execute(select(Business).where(Business.id == business_id))
+        await db.execute(
+            select(Business)
+            .where(Business.id == business_id)
+            .options(selectinload(Business.blocks).selectinload(Block.media))
+        )
     ).scalar_one_or_none()
     if not business:
         raise HTTPException(status_code=404, detail="Business not found")
@@ -613,7 +573,7 @@ async def check_claim_domain_verification(
             }),
         )
     )
-    business.verification_level = await _compute_verification_level(db, business)
+    await recompute_level(db, business)
     await db.commit()
     return {"verified": True, "domain": payload.domain, "method": method, "claim_status": business.claim_status}
 
@@ -674,7 +634,7 @@ async def public_profile_by_slug(
     if not business:
         raise HTTPException(status_code=404, detail="Entity not found")
 
-    trust_level = await _compute_verification_level(db, business)
+    trust_level = business.verification_level  # canonical, stored (1.38)
 
     legal_entity = None
     if business.legal_entity_id:
@@ -758,7 +718,7 @@ async def agent_preview(
     """What AI agents see — structured JSON. 404 for private entities unless owner."""
     business, is_owner = await _get_visible_business(db, business_id, current_user)
 
-    trust_level = await _compute_verification_level(db, business)
+    trust_level = business.verification_level  # canonical, stored (1.38)
 
     blocks = []
     for block in business.blocks:

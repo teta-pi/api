@@ -105,6 +105,7 @@ async def get_badge(
         svg = _render_svg("TETA+PI", "unknown", "#6e7681")
         return _svg_response(svg, request, status_code=status.HTTP_404_NOT_FOUND)
 
+    # The canonical stored level (services/trust_level.py, 1.38).
     verified = business.verification_level != "none"
     status_text = "verified" if verified else "unverified"
     color = "#2ea44f" if verified else "#6e7681"
