@@ -42,6 +42,25 @@ UNLINK_ATTEMPTS = 3
 _RETRY_DELAY_S = 0.2
 
 
+async def read_capped(file, cap: int) -> bytes:
+    """The upload's bytes, or 413 if it is over `cap` bytes (1.37 / 1.37b).
+
+    Starlette has already spooled the multipart body (nginx caps it at 50M),
+    but a bare `file.read()` pulls all of it into memory before any size
+    check. Check the spooled size first, then read at most cap+1 bytes so a
+    missing/lying size can't get past either.
+    """
+    from fastapi import HTTPException
+
+    size = getattr(file, "size", None)
+    if size is not None and size > cap:
+        raise HTTPException(status_code=413, detail="File too large")
+    content = await file.read(cap + 1)
+    if len(content) > cap:
+        raise HTTPException(status_code=413, detail="File too large")
+    return content
+
+
 def local_url(file_id: str, name: str) -> str:
     return f"{LOCAL_PREFIX}{file_id}/{name}"
 

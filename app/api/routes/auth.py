@@ -323,6 +323,9 @@ async def generate_personal_api_key(
     return {"api_key": api_key, "note": "Shown once. Rotating invalidates the previous key."}
 
 
+_AVATAR_MAX_BYTES = 2 * 1024 * 1024
+
+
 @router.post("/avatar")
 async def upload_avatar(
     file: UploadFile,
@@ -332,9 +335,9 @@ async def upload_avatar(
     """Upload an account avatar (PNG/JPEG/WebP, max 2 MB)."""
     if file.content_type not in ("image/png", "image/jpeg", "image/webp"):
         raise HTTPException(status_code=400, detail="Only PNG, JPEG or WebP allowed")
-    content = await file.read()
-    if len(content) > 2 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Max 2 MB")
+    # 1.37b: bounded read — the cap used to be checked only after the whole
+    # file (up to nginx's 50M) was already in memory. Over it → 413.
+    content = await media_files.read_capped(file, _AVATAR_MAX_BYTES)
 
     ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[file.content_type]
     old_avatar = user.avatar_url

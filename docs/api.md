@@ -17,7 +17,7 @@ Auth via `Authorization: Bearer <JWT|pk_live_…>`; deps in `api/app/api/deps.py
 | POST | `/auth/logout-all` | bump token_version, return fresh JWT |
 | POST | `/auth/delete-account` | GDPR self-erasure; admins can't |
 | POST | `/auth/personal-api-key` | generate/rotate `pk_live_…` |
-| POST | `/auth/avatar` | upload PNG/JPEG/WebP ≤2MB |
+| POST | `/auth/avatar` | upload PNG/JPEG/WebP ≤2MB (bounded read, 413 over it — 1.37b) |
 | GET | `/auth/me` | account summary |
 
 Session tokens: HS256 over the symmetric `SECRET_KEY`, minted and verified in
@@ -176,7 +176,11 @@ install, which is not `pip install .`.
   lookup (see `docs/registries.md`).
 - `routes/intent.py` — `POST /resolve-intent`: TWIRA-ranked (falls back to keyword
   when no embeddings), returns per-component breakdown + first_verified_at.
-- `routes/endpoint_verification.py` — `/verify-endpoint`.
+- `routes/endpoint_verification.py` — `/verify-endpoint`. With `entity_id`, a private or
+  unpublished entity is the same 404 as an unknown one for non-owners (before
+  any outbound fetch). Only the owner may change `agent_endpoint`; anyone else
+  (e.g. the MCP service account) may only set `agent_endpoint_verified` when
+  the checked URL is exactly the stored one (1.37b).
 
 ## Claims (waitlist) — `routes/claims.py`
 `POST /claim` (201 + position, 409 idempotent, rate-limit 5/min/IP),
