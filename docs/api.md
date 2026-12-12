@@ -120,6 +120,8 @@ install, which is not `pip install .`.
 
 ## Search & intent
 - `routes/search.py` — `/search` keyword+level search over published entities.
+  Only `is_public AND is_published` entities; `block_count` counts public blocks only
+  (6.4 — it used to count private ones too, disclosing that they exist).
 - `routes/registry_search.py` — `/registry/search?q=&country=` → official registry
   lookup (see `docs/registries.md`).
 - `routes/intent.py` — `POST /resolve-intent`: TWIRA-ranked (falls back to keyword
