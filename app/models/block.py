@@ -9,6 +9,13 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
 
+BLOCK_KIND_USER = "user"
+BLOCK_KIND_DEVICE = "device"
+# Display title for a freshly created device block. Only a label: nothing
+# looks blocks up by it any more (1.39).
+DEVICE_BLOCK_TITLE = "Pi CAM Captures"
+
+
 class Block(Base):
     __tablename__ = "blocks"
 
@@ -21,6 +28,13 @@ class Block(Base):
     order: Mapped[int] = mapped_column(Integer, default=0)
     verification_status: Mapped[str] = mapped_column(String(50), default="unverified")
     is_public: Mapped[bool] = mapped_column(default=True)
+    # 1.39 — provenance marker. 'device' = the entity's one Pi CAM capture
+    # block, created only by POST /media/device-upload; 'user' = everything
+    # else. Never accepted from any request body (BlockCreate/BlockUpdate
+    # don't carry it), so renaming a block can't forge device provenance.
+    # One device block per entity: partial unique index
+    # uq_blocks_device_per_business (migration 020).
+    kind: Mapped[str] = mapped_column(String(20), default="user", server_default="user")
 
     # SystemSpec v2.1 §01: full C2PA manifest + OTS proof + pgvector embedding
     c2pa_manifest: Mapped[dict | None] = mapped_column(JSONB, nullable=True)

@@ -15,11 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 from app.api.deps import get_current_user, get_optional_user
-from app.api.routes.blocks import _get_owned_business
+from app.api.routes.blocks import _get_owned_business, ensure_block_capacity
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.redis import get_redis
-from app.models.block import Block
+from app.models.block import BLOCK_KIND_DEVICE, DEVICE_BLOCK_TITLE, Block
 from app.models.business import Business
 from app.models.device import Device
 from app.models.media import Media
@@ -98,6 +98,13 @@ async def _get_owned_block(db: AsyncSession, block_id: uuid.UUID, current_user: 
     if not block:
         raise HTTPException(status_code=404, detail="Block not found")
     await _get_owned_business(block.business_id, current_user, db)
+    # 1.39: the device block holds only what a paired camera uploaded —
+    # `device_upload` is derived from it, so a hand upload there would forge it.
+    if block.kind == BLOCK_KIND_DEVICE:
+        raise HTTPException(
+            status_code=409,
+            detail="This block only accepts uploads from a paired Pi CAM device",
+        )
     return block
 
 
@@ -136,6 +143,49 @@ def _revoke_device(db: AsyncSession, device: Device, source: str) -> bool:
         )
     )
     return True
+
+
+async def _find_device_block(db: AsyncSession, business_id: uuid.UUID) -> Block | None:
+    return (
+        await db.execute(
+            select(Block).where(
+                Block.business_id == business_id,
+                Block.kind == BLOCK_KIND_DEVICE,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def _get_or_create_device_block(db: AsyncSession, business_id: uuid.UUID) -> Block:
+    """The entity's one Pi CAM capture block (1.39, 6.8 QA finding 5).
+
+    Identified by `kind='device'`, never by title: a user can't forge device
+    provenance by renaming a block, and duplicate titles can't make the
+    lookup ambiguous (uq_blocks_device_per_business keeps it to one row).
+    Its first creation counts against the block allowance like any other
+    block — 402 with the same body as POST /blocks. If two uploads race to
+    create it, the unique index rejects the loser and it reuses the winner's.
+    """
+    block = await _find_device_block(db, business_id)
+    if block:
+        return block
+    await ensure_block_capacity(db, business_id)
+    block = Block(
+        business_id=business_id,
+        title=DEVICE_BLOCK_TITLE,
+        kind=BLOCK_KIND_DEVICE,
+        is_public=True,
+        order=999,
+    )
+    try:
+        async with db.begin_nested():
+            db.add(block)
+            await db.flush()
+    except IntegrityError:
+        block = await _find_device_block(db, business_id)
+        if block is None:
+            raise
+    return block
 
 
 @router.post("/device-upload", response_model=DeviceMediaUploadResponse)
@@ -188,6 +238,11 @@ async def device_upload_media(
             manifest = c2pa_service.add_teta_pi_countersignature(manifest)
             teta_pi_verified = True
 
+    # The device block makes uploads visible in /businesses/{id}/proof and
+    # /e/[slug]. Resolve (or create, allowance-checked) it BEFORE writing
+    # the file, so a 402 leaves no orphan on disk.
+    cam_block = await _get_or_create_device_block(db, device.business_id)
+
     storage_url = _save_local(content, file.filename or "upload")
 
     captured_dt = None
@@ -196,26 +251,6 @@ async def device_upload_media(
             captured_dt = datetime.fromisoformat(captured_at)
         except ValueError:
             pass
-
-    # Find-or-create the default "Pi CAM Captures" block for this device's entity.
-    # This makes uploads visible in /businesses/{id}/proof and /e/[slug].
-    cam_block = (
-        await db.execute(
-            select(Block).where(
-                Block.business_id == device.business_id,
-                Block.title == "Pi CAM Captures",
-            )
-        )
-    ).scalar_one_or_none()
-    if not cam_block:
-        cam_block = Block(
-            business_id=device.business_id,
-            title="Pi CAM Captures",
-            is_public=True,
-            order=999,
-        )
-        db.add(cam_block)
-        await db.flush()
 
     media = Media(
         block_id=cam_block.id,

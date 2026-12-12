@@ -88,7 +88,9 @@ install, which is not `pip install .`.
   (`{message, used, allowance, remaining: 0, packs_url, next_pack}` —
   `remaining`/`packs_url` since 1.36; `packs_url` is the cabinet's
   `{app_url}/profile/packs?entity={id}`), never a bare 403. PATCH/DELETE
-  /reorder are not gated — only creation counts against the quota. Helpers
+  /reorder are not gated — only creation counts against the quota. The gate
+  is `ensure_block_capacity()`; the device path calls it too when it first
+  creates the Pi CAM block (1.39). Helpers
   `block_usage`/`block_allowance` in this module are reused by
   `GET /businesses/{id}` (owner view) and the admin grant endpoint. Packs are
   bought through `routes/packs.py` (1.36, below); the admin comp path
@@ -128,6 +130,15 @@ install, which is not `pip install .`.
   returns the key of a live device paired to another entity when its
   fingerprint is presented with a QR token for a different entity (409); a
   revoked device may re-pair to the new entity with a fresh key.
+  **Device block (1.39, 6.8 QA 🟠5).** `/media/device-upload` stores into the
+  entity's ONE block with `kind='device'` (found by kind, never by title;
+  partial unique index, migration 020). First creation is allowance-checked
+  (same 402 body as `POST /blocks`, before the file is written); a lost
+  creation race reuses the winner. `device_upload` in every block/profile
+  payload is `block.kind == 'device'`, so renaming a block to "Pi CAM
+  Captures" forges nothing, and renaming the device block keeps its flag.
+  `kind` is not in `BlockCreate`/`BlockUpdate`, and `/media/upload` into a
+  device block is 409 (even for its owner), so only the camera fills it.
   **Files follow their rows (1.35, S-36).** `GET /media/local/{id}/{name}`
   serves a file only while `media.storage_url` or `users.avatar_url` holds that
   exact URL (indexed lookups, migration 018); a file on disk with no row is 404.
