@@ -51,7 +51,7 @@ class _FakeUpload:
         self.filename = filename
         self.content_type = content_type
 
-    async def read(self) -> bytes:
+    async def read(self, size: int = -1) -> bytes:
         return self._content
 
 

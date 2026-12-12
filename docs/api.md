@@ -93,6 +93,16 @@ install, which is not `pip install .`.
   until session 1.31 wires real payment.
 - `routes/media.py` — `/media/upload` (JWT), `/media/device-upload` (api_key),
   local storage under `UPLOAD_DIR`, served at `/media/local/{id}/{name}`.
+  **Upload ownership + size cap (1.37).** `/media/upload` loads the form's
+  `block_id` and its entity before it reads, hashes, stores or OTS-queues
+  anything: missing block → 404, someone else's → 403 (same rule as the block
+  writes, via `routes/blocks._get_owned_business`). Before 1.37 any account
+  could attach media to any entity's block. Both upload routes refuse a file
+  over `settings.max_media_upload_bytes` (50 MB, = nginx `client_max_body_size`)
+  with 413 before reading it into memory. `POST /devices/register` no longer
+  returns the key of a live device paired to another entity when its
+  fingerprint is presented with a QR token for a different entity (409); a
+  revoked device may re-pair to the new entity with a fresh key.
   **Files follow their rows (1.35, S-36).** `GET /media/local/{id}/{name}`
   serves a file only while `media.storage_url` or `users.avatar_url` holds that
   exact URL (indexed lookups, migration 018); a file on disk with no row is 404.
