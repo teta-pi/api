@@ -116,11 +116,37 @@ async def create_order(
                 raise OrderError(409, "idempotency_key already used for a different order")
             return existing, None, False
 
-    pack = (
-        await db.execute(select(BlockPack).where(BlockPack.id == pack_id, BlockPack.active.is_(True)))
-    ).scalar_one_or_none()
+    pack = (await db.execute(select(BlockPack).where(BlockPack.id == pack_id))).scalar_one_or_none()
     if pack is None:
         raise OrderError(404, "Pack not found")
+    if not pack.active:
+        # 1.36b: a retired pack is a known id that can't be bought any more —
+        # 409, not 404, so a client holding a stale catalogue can tell.
+        raise OrderError(409, {"message": "This pack is no longer available", "pack_id": pack.id})
+
+    # 1.36b: cap open pending orders per entity. The business row is locked
+    # first so two concurrent requests can't both pass the count; this also
+    # bounds how many rows the manual provider can accumulate per entity
+    # even if the Redis rate limiter is down (it fails open).
+    await db.execute(select(Business.id).where(Business.id == business.id).with_for_update())
+    pending = (
+        await db.execute(
+            select(func.count(PackOrder.id)).where(
+                PackOrder.business_id == business.id, PackOrder.status == "pending"
+            )
+        )
+    ).scalar_one()
+    limit = settings.max_pending_orders_per_entity
+    if pending >= limit:
+        raise OrderError(
+            409,
+            {
+                "message": f"This entity already has {pending} pending orders. "
+                "Cancel one or wait for it to be confirmed.",
+                "pending": pending,
+                "limit": limit,
+            },
+        )
 
     provider = get_provider()
     order = PackOrder(

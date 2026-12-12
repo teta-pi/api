@@ -107,6 +107,13 @@ install, which is not `pip install .`.
     idempotency_key?}`. 201 `{order, checkout: {redirect_url}, allowance}`;
     the same key from the same user returns the existing order with 200 and
     `checkout: null`. Manual provider: order is `pending`, `redirect_url` null.
+    Guards (1.36b): unknown pack 404, retired (`active=false`) pack 409;
+    at most `settings.max_pending_orders_per_entity` (3) `pending` orders per
+    entity → 409 `{pending, limit}` (business row locked while counting; an
+    idempotent retry is answered before the count, so it never trips it);
+    per-user Redis limit `rate_limit_pack_orders` (20) per
+    `rate_limit_pack_orders_window_seconds` (3600) → 429, **fails open** on a
+    Redis outage because the per-entity cap is the hard bound on rows.
   - `GET /me/orders?business_id=` — caller's orders, newest first.
   - `POST /me/orders/{id}/cancel` — own `pending` order → `cancelled`.
   - Lifecycle: `pending → paid → refunded`, `pending → cancelled | failed`.
@@ -290,6 +297,8 @@ unchanged by this migration.
 Failure mode is chosen per endpoint group and passed as `fail_open`:
 - `fail_open=True` — badge (`routes/badge.py`), tag-ping (`routes/tag.py`),
   claim (`routes/claims.py`), verify-endpoint (`routes/endpoint_verification.py`).
+  Also pack orders (`routes/packs.py`, 1.36b, keyed per user not per IP):
+  the per-entity pending cap (3) already bounds the rows a caller can create.
   These are public/cosmetic; a Redis blip must never turn into a user-facing
   outage, so it serves unlimited instead.
 - `fail_open=False` — the email-code cooldown + attempts counters
