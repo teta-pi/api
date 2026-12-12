@@ -4,7 +4,10 @@ Uses the OpenTimestamps calendar servers — NOT OP_RETURN (excluded per BIP-177
 """
 
 import hashlib
+import io
 import logging
+
+from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -123,3 +126,59 @@ async def verify_proof(proof_bytes: bytes, content_hash: bytes) -> dict:
     except Exception as e:
         logger.error("OTS verification failed: %s", e)
         return {"confirmed": False, "bitcoin_block": None, "proof_bytes": None}
+
+
+# ── Public proof file (1.34) ─────────────────────────────────────────────────
+#
+# media.bitcoin_proof holds a bare serialized OTS *Timestamp* rooted at the
+# file's SHA-256 (what submit_hash/verify_proof write). The standard detached
+# `.ots` file that `ots verify` reads is that same Timestamp behind a header:
+# magic + version + the file-hash op (sha256) + the 32-byte digest. So the
+# stored bytes plus media.original_hash are all we need — nothing re-fetched.
+
+
+def detached_ots(proof_bytes: bytes | None, original_hash_hex: str | None) -> bytes | None:
+    """Build a standard detached `.ots` file from a stored proof.
+
+    Returns None — never a half-valid file — unless the stored bytes parse
+    completely as a Timestamp for that digest AND carry a Bitcoin block-header
+    attestation (a pending-only proof would fail `ots verify`).
+    """
+    if not proof_bytes or not original_hash_hex:
+        return None
+    try:
+        from opentimestamps.core.notary import BitcoinBlockHeaderAttestation
+        from opentimestamps.core.op import OpSHA256
+        from opentimestamps.core.serialize import (
+            StreamDeserializationContext,
+            StreamSerializationContext,
+        )
+        from opentimestamps.core.timestamp import DetachedTimestampFile, Timestamp
+
+        digest = bytes.fromhex(original_hash_hex)
+        if len(digest) != 32:
+            return None
+        buf = io.BytesIO(proof_bytes)
+        ts = Timestamp.deserialize(StreamDeserializationContext(buf), digest)
+        if buf.read(1):  # trailing garbage: not the proof we think it is
+            return None
+        if not any(isinstance(a, BitcoinBlockHeaderAttestation) for _, a in ts.all_attestations()):
+            return None
+        out = io.BytesIO()
+        DetachedTimestampFile(OpSHA256(), ts).serialize(StreamSerializationContext(out))
+        return out.getvalue()
+    except Exception as e:
+        logger.warning("Stored OTS proof could not be packaged: %s", e)
+        return None
+
+
+def ots_proof_url(media) -> str | None:
+    """The one place a public `.ots` link is built (businesses /proof, media /verify).
+
+    None — not a URL that would 404 — unless the row is Bitcoin-confirmed and
+    its stored proof actually packages into a valid file (same check the
+    serving route makes; parsing ~1 KB is cheap next to the DB read).
+    """
+    if not media.bitcoin_confirmed or detached_ots(media.bitcoin_proof, media.original_hash) is None:
+        return None
+    return f"{settings.api_url}/api/v1/media/{media.id}/proof.ots"

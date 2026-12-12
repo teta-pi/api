@@ -8,13 +8,13 @@ from datetime import datetime, timezone
 from sqlalchemy.exc import IntegrityError
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, get_optional_user
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.redis import get_redis
@@ -35,6 +35,7 @@ from app.schemas.media import (
     QRTokenResponse,
 )
 from app.services import c2pa as c2pa_service
+from app.services.bitcoin import detached_ots, ots_proof_url
 from app.services import device_signature as device_signature_service
 from app.services import media_files
 from app.workers.tasks.bitcoin import submit_bitcoin_timestamp
@@ -308,8 +309,50 @@ async def verify_media(
         "bitcoin_status": "confirmed" if media.bitcoin_confirmed else "pending",
         "bitcoin_block": media.bitcoin_block,
         "bitcoin_confirmed_at": None,
-        "ots_proof_url": f"https://tetapi.dev/proofs/{media.id}.ots" if media.bitcoin_confirmed else None,
+        "ots_proof_url": ots_proof_url(media),
     }
+
+
+@router.get("/{media_id}/proof.ots")
+async def get_media_ots_proof(
+    media_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User | None = Depends(get_optional_user),
+) -> Response:
+    """The media's OpenTimestamps proof as a standard detached `.ots` file (1.34).
+
+    Check it with no trust in us: `ots verify -d <original_hash> <id>.ots`
+    (or `ots verify -f <the file> <id>.ots`) against any Bitcoin node.
+
+    Same visibility as the other by-UUID reads (S-8 / S-17): a media row on a
+    private block, or on an entity that is not public+published, is
+    owner-only. Everyone else gets 404 — as for an unknown id or a row with no
+    confirmed proof — so a guessed UUID confirms nothing.
+    """
+    row = (
+        await db.execute(
+            select(Media, Block.is_public, Business.is_public, Business.is_published, Business.owner_id)
+            .join(Block, Media.block_id == Block.id)
+            .join(Business, Block.business_id == Business.id)
+            .where(Media.id == media_id)
+        )
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Proof not found")
+    media, block_public, entity_public, entity_published, owner_id = row
+    is_owner = current_user is not None and owner_id == current_user.id
+    if not is_owner and not (block_public and entity_public and entity_published):
+        raise HTTPException(status_code=404, detail="Proof not found")
+    # Pending, or bytes that don't package: never serve a file that would
+    # fail `ots verify` (and ots_proof_url never emitted a link to it).
+    content = detached_ots(media.bitcoin_proof, media.original_hash) if media.bitcoin_confirmed else None
+    if content is None:
+        raise HTTPException(status_code=404, detail="Proof not found")
+    return Response(
+        content=content,
+        media_type="application/vnd.opentimestamps.ots",
+        headers={"Content-Disposition": f'attachment; filename="{media.id}.ots"'},
+    )
 
 
 @router.delete("/{media_id}", status_code=204)
