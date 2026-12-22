@@ -410,7 +410,7 @@ async def verify_media(
         "device_signature_verified": media.device_signature_verified,
         "bitcoin_status": "confirmed" if media.bitcoin_confirmed else "pending",
         "bitcoin_block": media.bitcoin_block,
-        "bitcoin_confirmed_at": None,
+        "bitcoin_confirmed_at": media.bitcoin_confirmed_at if media.bitcoin_confirmed else None,
         "ots_proof_url": ots_proof_url(media),
     }
 

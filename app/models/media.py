@@ -32,6 +32,9 @@ class Media(Base):
     bitcoin_proof: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     bitcoin_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
     bitcoin_block: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 1.40 (migration 021): when the confirmation sweep first saw the Bitcoin
+    # attestation. NULL for rows confirmed before it (not recoverable).
+    bitcoin_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     uploaded_at: Mapped[datetime] = mapped_column(
