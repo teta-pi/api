@@ -617,6 +617,9 @@ async def _get_or_create_bulk_import_owner(db: AsyncSession) -> User:
     )
     db.add(owner)
     await db.flush()
+    # server-default columns (created_at/updated_at) are expired after flush;
+    # reload so later attribute access in async code can't MissingGreenlet (1.43 class)
+    await db.refresh(owner)
     return owner
 
 
