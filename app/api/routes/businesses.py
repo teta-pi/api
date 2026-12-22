@@ -156,7 +156,9 @@ async def create_business(
     """Creation is decoupled from registry matching (docs/verification-rework.md
     §1): any name is creatable immediately, free, unverified (L0) — no
     registry call here. Registry match is now an explicit, optional
-    verification method (POST /{business_id}/verify/registry)."""
+    verification method (POST /{business_id}/verify/registry).
+    1.42: the new entity is unpublished — visible only to its owner until
+    POST /{business_id}/publish."""
     slug = _slugify(payload.name)
     existing_biz = (await db.execute(select(Business).where(Business.slug == slug))).scalar_one_or_none()
     if existing_biz:
@@ -187,7 +189,10 @@ async def create_business(
         registry_status="unverified",
         verification_level="none",
         claim_status="self_registered",
-        is_published=True,
+        # 1.42: a new entity is hidden (owner-only) until its owner calls
+        # POST /{id}/publish. is_public stays True: it is the owner's
+        # visibility preference, is_published is the gate that starts closed.
+        is_published=False,
         is_public=True,
     )
     db.add(business)
@@ -220,9 +225,10 @@ async def publish_business(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Business:
-    """Publishing no longer requires registry verification (docs/verification-
-    rework.md §1) — entities are already published at creation; this endpoint
-    just re-publishes one that was manually unpublished."""
+    """Publishing does not require registry verification (docs/verification-
+    rework.md §1). Since 1.42 a new entity starts unpublished (owner-only);
+    this is the owner's explicit step that makes it public. Also re-publishes
+    one that was manually unpublished."""
     business = await _get_owned_business(db, business_id, current_user)
     business.is_published = True
     business.is_public = True

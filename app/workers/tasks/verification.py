@@ -49,7 +49,8 @@ async def _verify_registry_async(
                 "address": r.address,
                 "verified_at": datetime.now(timezone.utc).isoformat(),
             }
-            business.is_published = True
+            # 1.42: a registry hit must not publish an entity its owner has
+            # not published (or has deliberately unpublished).
         else:
             business.registry_status = "multiple_matches"
 
