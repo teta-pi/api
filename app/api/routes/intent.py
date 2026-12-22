@@ -6,7 +6,7 @@ from app.core.database import get_db
 from app.intent_graph.schema import Intent, IntentResolution, TwiraBreakdown
 from app.intent_graph.resolver import IntentResolver
 from app.twira.resolver import twira_resolve
-from app.models.business import EntityType
+from app.models.business import EntityType, normalize_entity_type
 from pydantic import BaseModel
 from typing import Optional
 
@@ -49,7 +49,7 @@ async def resolve_intent(
     ets: list[str] = []
     for t in raw_types:
         try:
-            ets.append(EntityType(t).value)
+            ets.append(normalize_entity_type(t))  # 1.40: aliases map to person
         except ValueError:
             continue
     if not ets:

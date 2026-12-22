@@ -1,7 +1,9 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel, HttpUrl, field_validator
+
+from app.models.business import normalize_entity_type
 
 
 class BusinessCreate(BaseModel):
@@ -10,12 +12,23 @@ class BusinessCreate(BaseModel):
     country: str | None = None
     entity_type: str = "business"
 
+    @field_validator("entity_type")
+    @classmethod
+    def _entity_type(cls, v: str) -> str:
+        # 1.40 (6.8 QA 13): one of EntityType, or an alias mapped onto it.
+        return normalize_entity_type(v)
+
 
 class BusinessUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
     country: str | None = None
     entity_type: str | None = None
+
+    @field_validator("entity_type")
+    @classmethod
+    def _entity_type(cls, v: str | None) -> str | None:
+        return None if v is None else normalize_entity_type(v)
     is_published: bool | None = None
     is_public: bool | None = None
     agent_endpoint: str | None = None

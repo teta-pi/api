@@ -27,11 +27,19 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install project dependencies
-        run: pip install .
-
       - name: Install pip-audit
         run: pip install pip-audit
 
-      - name: Run pip-audit
-        run: pip-audit
+      # 1.41: audit the lock that deploy.yml installs on prod, not a fresh
+      # resolve (a fresh resolve was always green while prod sat on 139
+      # advisories). --no-deps: the lock is already the full closure.
+      #
+      # Ignored, with reason:
+      # - CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9, Pillow ImageMath INT32_MIN / -1):
+      #   no fixed release yet; reachable only through ImageMath integer
+      #   divide/modulo, and nothing in app/ imports PIL. Drop the ignore once
+      #   Pillow ships a fix and the lock picks it up.
+      - name: Run pip-audit on requirements.lock
+        run: |
+          pip-audit -r requirements.lock --no-deps --disable-pip \
+            --ignore-vuln CVE-2026-137940

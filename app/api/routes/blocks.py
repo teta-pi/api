@@ -74,12 +74,16 @@ async def ensure_block_capacity(db: AsyncSession, business_id: uuid.UUID) -> Non
         )
 
 
-def _block_out(block: Block) -> BlockOut:
+def _block_out(block: Block, owner_view: bool = False) -> BlockOut:
     """Gate c2pa_verified/c2pa_signer on the config flag, not just the stored
     column (known-issues §6.8, security.md S-27): real C2PA verification
     isn't implemented yet, so a stored True must never be served as fact.
     `device_upload` is the honest, trust-free alternative — it only says the
-    media arrived via a paired device's upload endpoint."""
+    media arrived via a paired device's upload endpoint.
+
+    `owner_view`: the caller owns the entity, so each file link is signed
+    (1.40) — the file route serves private files only to the owner, and the
+    web's <img src> carries no bearer token."""
     return BlockOut(
         id=block.id,
         business_id=block.business_id,
@@ -93,7 +97,7 @@ def _block_out(block: Block) -> BlockOut:
             MediaOut(
                 id=m.id,
                 type=m.type,
-                storage_url=m.storage_url,
+                storage_url=media_files.sign_url(m.storage_url) if owner_view else m.storage_url,
                 original_hash=m.original_hash,
                 c2pa_verified=bool(m.c2pa_verified) and settings.c2pa_verification_enabled,
                 c2pa_signer=m.c2pa_signer if settings.c2pa_verification_enabled else None,
@@ -189,7 +193,7 @@ async def list_blocks(
     if not is_owner:
         query = query.where(Block.is_public.is_(True))
     result = await db.execute(query)
-    return [_block_out(b) for b in result.scalars().all()]
+    return [_block_out(b, owner_view=is_owner) for b in result.scalars().all()]
 
 
 @blocks_router.get("/{block_id}", response_model=BlockOut)
@@ -223,7 +227,7 @@ async def get_block(
     if not is_owner and not (block.is_public and entity_visible):
         raise HTTPException(status_code=404, detail="Block not found")
 
-    return _block_out(block)
+    return _block_out(block, owner_view=is_owner)
 
 
 @blocks_router.patch("/reorder", status_code=200)
@@ -248,7 +252,7 @@ async def update_block(
     payload: BlockUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> Block:
+) -> BlockOut:
     result = await db.execute(
         select(Block).where(Block.id == block_id).options(selectinload(Block.media))
     )
@@ -270,7 +274,8 @@ async def update_block(
             emb = None
         if emb:
             block.embedding = emb
-    return block
+    # Owner-only route: same shape and signed links as the owner's GET.
+    return _block_out(block, owner_view=True)
 
 
 @blocks_router.delete("/{block_id}", status_code=204)
