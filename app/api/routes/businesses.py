@@ -233,6 +233,10 @@ async def publish_business(
     business.is_published = True
     business.is_public = True
     await db.flush()
+    # updated_at has onupdate=func.now(): after the flush it is expired, and
+    # serializing BusinessOut would lazy-load it outside an awaited context
+    # (MissingGreenlet -> 500 -> rollback). Same as create/update_business.
+    await db.refresh(business)
     return business
 
 
