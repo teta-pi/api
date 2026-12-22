@@ -171,7 +171,12 @@ async def test_update_block_ignores_quota(monkeypatch: pytest.MonkeyPatch) -> No
     from app.models.block import Block
     from app.schemas.block import BlockUpdate
 
-    block = Block(id=uuid.uuid4(), business_id=uuid.uuid4(), title="old", media=[])
+    from datetime import datetime, timezone
+
+    block = Block(
+        id=uuid.uuid4(), business_id=uuid.uuid4(), title="old", media=[], order=0,
+        is_public=True, verification_status="unverified", created_at=datetime.now(timezone.utc),
+    )
     monkeypatch.setattr(blocks_route, "_get_owned_business", _async_return(object()))
     monkeypatch.setattr(blocks_route, "generate_embedding", _async_return(None))
     # Only one execute() call expected (the block lookup) — no allowance/usage
