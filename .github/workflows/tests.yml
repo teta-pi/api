@@ -34,5 +34,12 @@ jobs:
           pip install --require-hashes -r requirements-dev.lock
           pip install --no-deps -e .
 
+      # --no-deps skips the project's own requirements, so a dependency added
+      # to pyproject.toml without regenerating the lock would reach prod
+      # uninstalled. pip check fails the run when the lock no longer satisfies
+      # pyproject.toml.
+      - name: Lock satisfies pyproject.toml
+        run: pip check
+
       - name: Run pytest
         run: pytest -q

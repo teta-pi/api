@@ -21,9 +21,14 @@ redis<7
 sqlalchemy<2.1
 fastapi<0.139
 starlette<2
+# bcrypt 5 raises ValueError on secrets > 72 bytes; passlib (core/auth.py)
+# then turns a long-password login into a 500. bcrypt 4 truncates as before.
+bcrypt<5
 #
 # Security floors: versions with the advisories found on prod fixed.
-pillow>=12.3.0
-cryptography>=50
+# pillow: every 12.x has advisories fixed only in 13.0.0 (app/ does not
+# import PIL). cryptography: the first fixed major (prod ran 49), not 51.
+pillow>=13.0.0
+cryptography>=50,<51
 urllib3>=2.8.0
 anyio>=4.14.2

@@ -68,6 +68,11 @@ jobs:
           # advisories with no fix version (PYSEC-2026-4298 / PYSEC-2026-1325).
           # Nothing imports them any more; no-op once they are gone.
           pip uninstall -q -y python-jose ecdsa || true
+          # Stop before any restart if the app no longer imports with the new
+          # venv; the running services keep their loaded code. (No `pip check`
+          # here: packages left in the venv from before the lock could fail it
+          # and block every deploy. CI runs pip check on the lock itself.)
+          python -c "import app.main, app.workers.celery_app"
           alembic upgrade head
           systemctl restart tetapi-api
           sleep 4
