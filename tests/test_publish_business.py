@@ -9,7 +9,7 @@ the ASGI app with DB/auth dependencies overridden (no Postgres needed).
 """
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -40,7 +40,7 @@ class _ExpiringSession:
         self.business.updated_at = None
 
     async def refresh(self, obj, *_a, **_k) -> None:
-        obj.updated_at = datetime.now(timezone.utc)
+        obj.updated_at = datetime.now(UTC)
 
     async def commit(self) -> None:
         pass
@@ -58,7 +58,7 @@ class _User:
 @pytest.mark.asyncio
 async def test_publish_returns_200_and_is_published_true() -> None:
     owner = _User()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     business = Business(
         id=uuid.uuid4(), owner_id=owner.id, name="Acme", slug="acme",
         entity_type="business", registry_status="none", verification_level="none",
