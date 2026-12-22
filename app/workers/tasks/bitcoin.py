@@ -118,6 +118,8 @@ def check_bitcoin_confirmations() -> dict:
 
 
 async def _check_confirmations_async() -> dict:
+    from datetime import datetime, timezone
+
     from sqlalchemy import select
     from app.core.database import AsyncSessionLocal
     from app.models.block import Block
@@ -147,6 +149,8 @@ async def _check_confirmations_async() -> dict:
                     if verification["confirmed"]:
                         m.bitcoin_confirmed = True
                         m.bitcoin_block = verification["bitcoin_block"]
+                        # 1.40 (6.8 QA 17): /verify's bitcoin_confirmed_at.
+                        m.bitcoin_confirmed_at = datetime.now(timezone.utc)
                         # 1.38: a confirmed timestamp raises the entity to
                         # `partial` — store it now, not on some later write.
                         business_id = (

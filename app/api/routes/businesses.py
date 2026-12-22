@@ -21,6 +21,7 @@ from app.models.block import BLOCK_KIND_DEVICE, Block
 from app.models.media import Media
 from app.models.user import User
 from app.models.verification_event import VerificationEvent
+from app.services import media_files
 from app.services.bitcoin import ots_proof_url
 from app.twira.provenance import current_btc_height
 from app.schemas.business import (
@@ -658,7 +659,9 @@ async def public_profile_by_slug(
         media_list = [
             {
                 "type": m.type,
-                "media_url": m.storage_url,
+                # Absolute, from settings.api_url (1.40, 6.8 QA 12): the stored
+                # path is relative to /api/v1 and 404s against the bare host.
+                "media_url": media_files.absolute_url(m.storage_url),
                 "content_hash": m.original_hash,
                 # Gated on the flag, not just the stored column (known-issues
                 # §6.8) — c2pa_verified never proved anything, see
@@ -731,7 +734,9 @@ async def agent_preview(
         for m in block.media:
             media_list.append({
                 "type": m.type,
-                "media_url": m.storage_url,
+                # Absolute (1.40, 6.8 QA 12); signed for the owner, who may be
+                # looking at a private block or entity (see serve_local_media).
+                "media_url": media_files.absolute_url(m.storage_url, signed=is_owner),
                 "content_hash": m.original_hash,
                 # Gated on the flag, not just the stored column (known-issues
                 # §6.8) — c2pa_verified never proved anything, see

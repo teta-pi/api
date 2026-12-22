@@ -62,6 +62,11 @@ class _Store:
         self.existed_at_commit: list[bool] = []
 
     async def execute(self, stmt):
+        if len(getattr(stmt, "selected_columns", ())) == 4:
+            # 1.40 visibility lookup (media_files.file_visible): this suite is
+            # about S-36 references, so every referenced media row is public.
+            url = stmt.whereclause.right.value
+            return _Result([(True, True, True, uuid.uuid4())] if url in self.media_urls else [])
         where = getattr(stmt, "whereclause", None)
         col = getattr(getattr(where, "left", None), "key", None)
         table = getattr(getattr(getattr(where, "left", None), "table", None), "name", None)

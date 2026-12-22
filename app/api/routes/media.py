@@ -330,21 +330,43 @@ async def upload_media(
 async def serve_local_media(
     file_id: str,
     filename: str,
+    exp: int | None = None,
+    sig: str | None = None,
     db: AsyncSession = Depends(get_db),
+    current_user: User | None = Depends(get_optional_user),
 ) -> FileResponse:
-    """Serve a locally stored file — only while a row still owns it (S-36).
+    """Serve a locally stored file — only while a row still owns it (S-36),
+    and only to someone allowed to see that row (1.40, 6.8 QA finding 14).
 
     A file on disk is not proof it should be public: a deleted media row, a
     failed unlink or a crash between save and commit all leave bytes behind.
     So the exact URL must be referenced by `media.storage_url` or
     `users.avatar_url`; otherwise 404, same as a missing file (no oracle).
+
+    Referenced is not public either: a file whose rows all sit on a private
+    block or a private/unpublished entity is served only to the entity owner
+    (bearer token) or with a valid signed link (`exp`/`sig`, issued in
+    owner-only responses — see media_files.sign_url). Everyone else gets the
+    same 404 as for a missing file.
     """
     path = media_files.resolve(file_id, filename)
     if path is None or not path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
-    if not await media_files.is_referenced(db, media_files.local_url(file_id, filename)):
+    url = media_files.local_url(file_id, filename)
+    if not await media_files.is_referenced(db, url):
         raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(path)
+    if await media_files.file_visible(db, url, None):
+        # Public: short shared caching, so a block or entity made private
+        # stops being served from the Cloudflare edge within minutes.
+        cache = "public, max-age=300"
+    elif media_files.signature_valid(url, exp, sig) or (
+        current_user is not None and await media_files.file_visible(db, url, current_user)
+    ):
+        # Owner-only bytes must never land in a shared cache.
+        cache = "private, no-store"
+    else:
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(path, headers={"Cache-Control": cache})
 
 
 async def _proof_visible(db: AsyncSession, media_id: uuid.UUID, current_user: User | None):
@@ -374,14 +396,14 @@ async def verify_media(
     db: AsyncSession = Depends(get_db),
     current_user: User | None = Depends(get_optional_user),
 ) -> dict:
-    result = await db.execute(select(Media).where(Media.id == media_id))
-    media = result.scalar_one_or_none()
-    if not media:
-        raise HTTPException(status_code=404, detail="Media not found")
-    # Only link the .ots file for callers who can fetch it (1.34): the status
-    # fields below stay as they were, but a private row's link would 404.
+    # Same visibility as proof.ots and the other by-UUID reads (S-8 / S-17;
+    # 1.40, 6.8 QA finding 14): a row on a private block or a private /
+    # unpublished entity is the owner's only. Everyone else — like an unknown
+    # id or a row on no block — gets 404, so a guessed UUID confirms nothing.
     seen = await _proof_visible(db, media_id, current_user)
-    link_visible = seen is not None and seen[1]
+    if seen is None or not seen[1]:
+        raise HTTPException(status_code=404, detail="Media not found")
+    media = seen[0]
 
     # Gate on the config flag, not just the stored column: real C2PA
     # verification isn't implemented yet (known-issues §6.8), so a historical
@@ -395,8 +417,8 @@ async def verify_media(
         "device_signature_verified": media.device_signature_verified,
         "bitcoin_status": "confirmed" if media.bitcoin_confirmed else "pending",
         "bitcoin_block": media.bitcoin_block,
-        "bitcoin_confirmed_at": None,
-        "ots_proof_url": ots_proof_url(media) if link_visible else None,
+        "bitcoin_confirmed_at": media.bitcoin_confirmed_at if media.bitcoin_confirmed else None,
+        "ots_proof_url": ots_proof_url(media),
     }
 
 

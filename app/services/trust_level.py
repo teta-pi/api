@@ -103,18 +103,22 @@ def compute_level_from(business: Business, method_events: set[str]) -> str:
     # app/core/config.py::c2pa_verification_enabled.
     has_c2pa = settings.c2pa_verification_enabled and any(m.c2pa_verified for m in _media(business))
     has_btc = any(m.bitcoin_confirmed for m in _media(business))
+    # Every level the entity has earned; the answer is the highest by
+    # LEVEL_ORDER (1.40, 6.8 QA finding 15). Before, a fixed if-chain
+    # returned "registry" before looking at domain/email, so a
+    # registry-matched entity that also proved its domain showed L1, not L3.
+    earned = {"none"}
     if has_c2pa and has_btc:
-        return "full"
+        earned.add("full")
     if has_btc:
-        return "partial"
+        earned.add("partial")
     if registry_match_counts(business):
-        return "registry"
-    # domain outranks email (LEVEL_ORDER); either one is enough for its level.
+        earned.add("registry")
     if "domain_verified" in method_events:
-        return "domain"
+        earned.add("domain")
     if "email_verified" in method_events:
-        return "email"
-    return "none"
+        earned.add("email")
+    return max(earned, key=rank)
 
 
 def explain_level(business: Business, method_events: set[str]) -> str:

@@ -19,15 +19,22 @@ The rules now:
 """
 
 import asyncio
+import hashlib
+import hmac
 import logging
 import os
+import time
 import uuid
 from collections.abc import Iterable
 from pathlib import Path
+from urllib.parse import quote
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
+from app.models.block import Block
+from app.models.business import Business
 from app.models.media import Media
 from app.models.user import User
 
@@ -99,6 +106,101 @@ def path_for_url(storage_url: str | None) -> Path | None:
     if not sep or not file_id or not name or "/" in name:
         return None
     return resolve(file_id, name)
+
+
+# ── Visibility of a referenced file (1.40, 6.8 QA finding 14) ───────────────
+#
+# Referenced is not the same as public. A media file is public only when one
+# of the rows that owns it sits on a public block of a public+published
+# entity — the same S-8 / S-17 rule as the block, preview and proof reads.
+# Otherwise the bytes are the owner's alone.
+#
+# The web shows images with a plain <img src>, which sends no bearer token,
+# so the owner's own private photos would 404 in their cabinet. Owner-only
+# responses therefore carry a signed link (`sign_url`): an HMAC over the exact
+# path and an expiry, keyed off settings.secret_key. The expiry is rounded up
+# to a 6-hour bucket so the URL stays the same (cacheable) within a window and
+# lives 6–12 h. A signed link still needs a row that references the file: a
+# deleted media row stops it at once (S-36).
+
+SIGNED_URL_BUCKET_S = 6 * 3600
+
+
+def _sign_key() -> bytes:
+    # Derived, so a media-link signature can never double as any other token.
+    return hashlib.sha256(b"tetapi-media-url:" + settings.secret_key.encode()).digest()
+
+
+def _signature(storage_url: str, exp: int) -> str:
+    msg = f"{storage_url}|{exp}".encode()
+    return hmac.new(_sign_key(), msg, hashlib.sha256).hexdigest()[:32]
+
+
+def _link_path(storage_url: str) -> str:
+    """The stored path with its file name percent-encoded, so a name holding
+    `#`, `?`, `%` or a space survives as one URL path segment. The route
+    receives the decoded name, so signatures are made over the stored path."""
+    file_id, _, name = storage_url[len(LOCAL_PREFIX):].partition("/")
+    return f"{LOCAL_PREFIX}{file_id}/{quote(name, safe='')}"
+
+
+def sign_url(storage_url: str, now: float | None = None) -> str:
+    """`storage_url` (name encoded) plus `?exp=…&sig=…`, for a local file.
+    Anything else (S3, external, `local://` fallbacks) is returned unchanged."""
+    if path_for_url(storage_url) is None:
+        return storage_url
+    now = time.time() if now is None else now
+    exp = (int(now) // SIGNED_URL_BUCKET_S + 2) * SIGNED_URL_BUCKET_S
+    return f"{_link_path(storage_url)}?exp={exp}&sig={_signature(storage_url, exp)}"
+
+
+def signature_valid(storage_url: str, exp: int | None, sig: str | None, now: float | None = None) -> bool:
+    if exp is None or not sig:
+        return False
+    now = time.time() if now is None else now
+    if exp < now:
+        return False
+    return hmac.compare_digest(_signature(storage_url, exp), sig)
+
+
+def absolute_url(storage_url: str | None, signed: bool = False) -> str | None:
+    """The full URL of a stored file (6.8 QA finding 12), signed if asked. A
+    local path is relative to the API's `/api/v1` mount, which a client
+    resolving it against the API host (or anything else) cannot guess. The
+    host comes from settings.api_url, never a literal (1.23)."""
+    if path_for_url(storage_url) is None:
+        return storage_url
+    link = sign_url(storage_url) if signed else _link_path(storage_url)
+    return f"{settings.api_url.rstrip('/')}/api/v1{link}"
+
+
+async def file_visible(db: AsyncSession, storage_url: str, user: User | None) -> bool:
+    """May this caller fetch the file at `storage_url`? Assumes it exists.
+
+    True for an avatar (public by design), for a media file with at least
+    one owning row on a public block of a public+published entity, and for
+    the owner of the entity a row belongs to. False otherwise, including for
+    a file no row references (S-36) and for media on no block.
+    """
+    if (
+        await db.execute(select(User.id).where(User.avatar_url == storage_url).limit(1))
+    ).scalar_one_or_none() is not None:
+        return True
+    rows = (
+        await db.execute(
+            select(Block.is_public, Business.is_public, Business.is_published, Business.owner_id)
+            .select_from(Media)
+            .join(Block, Media.block_id == Block.id)
+            .join(Business, Block.business_id == Business.id)
+            .where(Media.storage_url == storage_url)
+        )
+    ).all()
+    for block_public, entity_public, entity_published, owner_id in rows:
+        if block_public and entity_public and entity_published:
+            return True
+        if user is not None and owner_id == user.id:
+            return True
+    return False
 
 
 async def is_referenced(db: AsyncSession, storage_url: str) -> bool:
