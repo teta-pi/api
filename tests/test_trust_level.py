@@ -94,6 +94,39 @@ def test_method_events():
     assert tl.compute_level_from(e, {"email_verified", "domain_verified"}) == "domain"
 
 
+# 1.40 (6.8 QA 15): the answer is the highest earned level by LEVEL_ORDER,
+# whatever order the checks run in.
+
+def test_registry_plus_method_event_is_the_higher_method():
+    e = _entity("Acme Bakery", registry_status="verified", legal_name="ACME BAKERY GmbH")
+    assert tl.compute_level_from(e, {"domain_verified"}) == "domain"  # was "registry"
+    assert tl.compute_level_from(e, {"email_verified"}) == "email"  # was "registry"
+
+
+def test_registry_entity_with_btc_confirmed_photo_is_not_lowered():
+    e = _entity("Acme Bakery", registry_status="verified", legal_name="ACME BAKERY GmbH",
+                media=[_media(btc=True)])
+    level = tl.compute_level_from(e, {"domain_verified"})
+    assert tl.rank(level) >= tl.rank("registry")
+    assert tl.rank(level) >= tl.rank("domain")
+    assert level == "partial"  # L4 in the public ladder (LEVEL_ORDER)
+
+
+@pytest.mark.parametrize("events", [set(), {"email_verified"}, {"domain_verified"},
+                                    {"email_verified", "domain_verified"}])
+@pytest.mark.parametrize("registry", [False, True])
+@pytest.mark.parametrize("btc", [False, True])
+def test_level_is_the_max_of_everything_earned(events, registry, btc):
+    e = _entity("Acme Bakery", registry_status="verified" if registry else "unverified",
+                legal_name="ACME BAKERY GmbH", media=[_media(btc=btc)])
+    earned = set(events and {ev.removesuffix("_verified") for ev in events}) | {"none"}
+    if registry:
+        earned.add("registry")
+    if btc:
+        earned.add("partial")
+    assert tl.compute_level_from(e, events) == max(earned, key=tl.rank)
+
+
 def test_levels_at_least():
     assert tl.levels_at_least("registry") == ["registry", "email", "domain", "partial", "full", "live"]
     assert "none" not in tl.levels_at_least("registry")
