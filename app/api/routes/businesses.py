@@ -736,9 +736,7 @@ async def agent_preview(
                 "type": m.type,
                 # Absolute (1.40, 6.8 QA 12); signed for the owner, who may be
                 # looking at a private block or entity (see serve_local_media).
-                "media_url": media_files.absolute_url(
-                    media_files.sign_url(m.storage_url) if is_owner else m.storage_url
-                ),
+                "media_url": media_files.absolute_url(m.storage_url, signed=is_owner),
                 "content_hash": m.original_hash,
                 # Gated on the flag, not just the stored column (known-issues
                 # §6.8) — c2pa_verified never proved anything, see

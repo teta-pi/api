@@ -84,6 +84,10 @@ async def _get(url: str, db: _FileDb, user=None, exp=None, sig=None):
     return await media_route.serve_local_media(file_id, name, exp=exp, sig=sig, db=db, current_user=user)
 
 
+async def _cache(url: str, db: _FileDb, user=None, exp=None, sig=None) -> str:
+    return (await _get(url, db, user, exp, sig)).headers["cache-control"]
+
+
 async def _status(url: str, db: _FileDb, user=None, exp=None, sig=None) -> int:
     try:
         resp = await _get(url, db, user, exp, sig)
@@ -259,3 +263,38 @@ def test_block_out_signs_links_for_the_owner_only():
     exp, sig = _sig_parts(owner_url)
     assert media_files.signature_valid("/media/local/abc/photo.jpg", exp, sig)
     assert blocks_route._block_out(blk).media[0].storage_url == "/media/local/abc/photo.jpg"
+
+
+# ── review fixes: cache headers, encoded names ───────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_private_bytes_are_never_shared_cached(upload_dir):
+    owner = _User()
+    url = _file()
+    db = _FileDb({url: [_vis(owner.id, block_public=False)]})
+    assert await _cache(url, db, owner) == "private, no-store"
+    exp, sig = _sig_parts(media_files.sign_url(url))
+    assert await _cache(url, db, exp=exp, sig=sig) == "private, no-store"
+    public = _file()
+    assert await _cache(public, _FileDb({public: [_vis(owner.id)]})) == "public, max-age=300"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["shot#2.jpg", "a?b.png", "50% off.jpg", "фото.jpg"])
+async def test_signed_link_survives_special_characters_in_the_name(upload_dir, name):
+    from urllib.parse import unquote
+
+    url = media_files.save_local(b"\xff\xd8", name)
+    db = _FileDb({url: [_vis(uuid.uuid4(), block_public=False)]})
+    signed = media_files.sign_url(url)
+    parts = urlsplit(signed)
+    assert "#" not in signed and parts.path.count("/") == url.count("/")
+    # what the route receives: the decoded path segment and the query
+    file_id, _, enc_name = parts.path[len(media_files.LOCAL_PREFIX):].partition("/")
+    assert unquote(enc_name) == name
+    exp, sig = _sig_parts(signed)
+    resp = await media_route.serve_local_media(
+        file_id, unquote(enc_name), exp=exp, sig=sig, db=db, current_user=None
+    )
+    assert isinstance(resp, FileResponse)

@@ -27,6 +27,7 @@ import time
 import uuid
 from collections.abc import Iterable
 from pathlib import Path
+from urllib.parse import quote
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -135,14 +136,22 @@ def _signature(storage_url: str, exp: int) -> str:
     return hmac.new(_sign_key(), msg, hashlib.sha256).hexdigest()[:32]
 
 
+def _link_path(storage_url: str) -> str:
+    """The stored path with its file name percent-encoded, so a name holding
+    `#`, `?`, `%` or a space survives as one URL path segment. The route
+    receives the decoded name, so signatures are made over the stored path."""
+    file_id, _, name = storage_url[len(LOCAL_PREFIX):].partition("/")
+    return f"{LOCAL_PREFIX}{file_id}/{quote(name, safe='')}"
+
+
 def sign_url(storage_url: str, now: float | None = None) -> str:
-    """`storage_url` plus `?exp=…&sig=…`, for a local file. Anything else
-    (S3, external, `local://` fallbacks) is returned unchanged."""
+    """`storage_url` (name encoded) plus `?exp=…&sig=…`, for a local file.
+    Anything else (S3, external, `local://` fallbacks) is returned unchanged."""
     if path_for_url(storage_url) is None:
         return storage_url
     now = time.time() if now is None else now
     exp = (int(now) // SIGNED_URL_BUCKET_S + 2) * SIGNED_URL_BUCKET_S
-    return f"{storage_url}?exp={exp}&sig={_signature(storage_url, exp)}"
+    return f"{_link_path(storage_url)}?exp={exp}&sig={_signature(storage_url, exp)}"
 
 
 def signature_valid(storage_url: str, exp: int | None, sig: str | None, now: float | None = None) -> bool:
@@ -154,14 +163,15 @@ def signature_valid(storage_url: str, exp: int | None, sig: str | None, now: flo
     return hmac.compare_digest(_signature(storage_url, exp), sig)
 
 
-def absolute_url(storage_url: str | None) -> str | None:
-    """The full public URL of a stored file (6.8 QA finding 12). A local path
-    is relative to the API's `/api/v1` mount, which a client resolving it
-    against the API host (or anything else) cannot guess. The host comes from
-    settings.api_url, never a literal (1.23)."""
-    if not storage_url or not storage_url.startswith(LOCAL_PREFIX):
+def absolute_url(storage_url: str | None, signed: bool = False) -> str | None:
+    """The full URL of a stored file (6.8 QA finding 12), signed if asked. A
+    local path is relative to the API's `/api/v1` mount, which a client
+    resolving it against the API host (or anything else) cannot guess. The
+    host comes from settings.api_url, never a literal (1.23)."""
+    if path_for_url(storage_url) is None:
         return storage_url
-    return f"{settings.api_url.rstrip('/')}/api/v1{storage_url}"
+    link = sign_url(storage_url) if signed else _link_path(storage_url)
+    return f"{settings.api_url.rstrip('/')}/api/v1{link}"
 
 
 async def file_visible(db: AsyncSession, storage_url: str, user: User | None) -> bool:

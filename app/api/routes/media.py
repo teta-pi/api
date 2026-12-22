@@ -355,11 +355,18 @@ async def serve_local_media(
     url = media_files.local_url(file_id, filename)
     if not await media_files.is_referenced(db, url):
         raise HTTPException(status_code=404, detail="File not found")
-    if not media_files.signature_valid(url, exp, sig) and not await media_files.file_visible(
-        db, url, current_user
+    if await media_files.file_visible(db, url, None):
+        # Public: short shared caching, so a block or entity made private
+        # stops being served from the Cloudflare edge within minutes.
+        cache = "public, max-age=300"
+    elif media_files.signature_valid(url, exp, sig) or (
+        current_user is not None and await media_files.file_visible(db, url, current_user)
     ):
+        # Owner-only bytes must never land in a shared cache.
+        cache = "private, no-store"
+    else:
         raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(path)
+    return FileResponse(path, headers={"Cache-Control": cache})
 
 
 async def _proof_visible(db: AsyncSession, media_id: uuid.UUID, current_user: User | None):

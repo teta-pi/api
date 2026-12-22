@@ -95,8 +95,17 @@ async def _search(entity_type):
 
 @pytest.mark.asyncio
 async def test_search_maps_aliases_and_rejects_unknown():
-    stmt = await _search("journalist")
-    assert "person" in {getattr(c.right, "value", None) for c in stmt.whereclause.clauses}
+    from sqlalchemy.dialects import postgresql
+
+    sql = str((await _search("journalist")).compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+    ))
+    # person, plus legacy alias rows stored before 1.40 validated input
+    assert "businesses.entity_type IN ('person', 'journalist', 'artist'" in sql
+    biz = str((await _search("business")).compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+    ))
+    assert "businesses.entity_type IN ('business')" in biz
     with pytest.raises(HTTPException) as exc:
         await _search("wizard")
     assert exc.value.status_code == 422

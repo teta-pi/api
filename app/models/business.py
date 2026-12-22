@@ -56,6 +56,13 @@ def normalize_entity_type(value: str) -> str:
         ) from None
 
 
+def stored_entity_type_values(entity_type: str) -> list[str]:
+    """What a filter on `entity_type` (already normalized) must match in the
+    DB: the value itself plus any alias rows stored before 1.40 validated
+    input (e.g. a legacy "journalist" row still counts as a person)."""
+    return [entity_type, *(k for k, v in ENTITY_TYPE_ALIASES.items() if v == entity_type)]
+
+
 class Segment(str, enum.Enum):
     builder = "builder"
     operator = "operator"
