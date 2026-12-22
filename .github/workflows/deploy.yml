@@ -34,7 +34,7 @@ jobs:
           rsync -az --chown=root:root -e "ssh -i ~/.ssh/tetapi_ed25519" \
             --delete \
             --exclude='__pycache__' --exclude='*.pyc' \
-            --exclude='.venv' --exclude='.env' \
+            --exclude='.venv' --exclude='.env' --exclude='*.egg-info' \
             --exclude='certs/*.key.pem' \
             ./ root@$DEPLOY_HOST:/opt/tetapi/api/
 
@@ -58,10 +58,12 @@ jobs:
           # co-tenant can traverse it. Re-assert 700 root:root every deploy (5.11).
           chmod 700 /opt/tetapi/api/certs
           source /opt/tetapi/venv/bin/activate
-          # This deploy installs an explicit list, not `pip install .`, so a new
-          # runtime dependency has to be named here or the service fails to import
-          # on restart. 15.10 added PyJWT (replaces python-jose in core/auth.py).
-          pip install -q email-validator pgvector beautifulsoup4 PyJWT
+          # 1.41: install exactly the hashed lock that CI tests and pip-audit
+          # audits. This moves every locked package to its pinned version in
+          # place (upgrades and the occasional downgrade). A new runtime
+          # dependency now goes into pyproject.toml + the lock, not here.
+          pip install -q --require-hashes -r requirements.lock
+          pip install -q --no-deps -e .
           # 15.10: drop the replaced python-jose and its ecdsa dep — both carry
           # advisories with no fix version (PYSEC-2026-4298 / PYSEC-2026-1325).
           # Nothing imports them any more; no-op once they are gone.

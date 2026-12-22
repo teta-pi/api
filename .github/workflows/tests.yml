@@ -24,10 +24,15 @@ jobs:
 
       # The 1.22 suite is unit-level: add_block is called with a stub session
       # and the owner check + embedding patched out, so no Postgres/Redis is
-      # needed (tests/test_blocks_is_public.py). Installing the project with its
-      # dev extras is enough — runner-side only, zero load on the droplet.
-      - name: Install project + dev dependencies
-        run: pip install ".[dev]"
+      # needed (tests/test_blocks_is_public.py). Runner-side only, zero load on
+      # the droplet.
+      # 1.41: install from the hashed lock, so the suite runs on exactly the
+      # versions deploy.yml puts on prod (requirements-dev.lock = the prod lock
+      # + test tools). The project itself goes in without resolving anything.
+      - name: Install locked dependencies + project
+        run: |
+          pip install --require-hashes -r requirements-dev.lock
+          pip install --no-deps -e .
 
       - name: Run pytest
         run: pytest -q

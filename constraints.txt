@@ -1,0 +1,29 @@
+# Lock input for requirements.lock / requirements-dev.lock (1.41).
+# pyproject.toml keeps the project's open ranges; this file decides what the
+# lock resolves to. Deploy, CI tests and pip-audit all use the lock.
+#
+# Regenerate both locks after changing pyproject.toml or this file
+# (uv >= 0.9; prod is CPython 3.12 on linux x86_64):
+#   uv pip compile pyproject.toml -c constraints.txt \
+#     --python-version 3.12 --python-platform x86_64-unknown-linux-gnu \
+#     --generate-hashes -o requirements.lock
+#   uv pip compile pyproject.toml --extra dev -c constraints.txt -c requirements.lock \
+#     --python-version 3.12 --python-platform x86_64-unknown-linux-gnu \
+#     --generate-hashes -o requirements-dev.lock
+# Add --upgrade-package <name> to move one package; --upgrade to move all.
+#
+# Majors: held at what production runs (2026-12-21 audit), so the first
+# deploy from the lock is a patch-level change. Lift a cap in its own PR,
+# with its call paths tested.
+anthropic<1
+openai<3
+redis<7
+sqlalchemy<2.1
+fastapi<0.139
+starlette<2
+#
+# Security floors: versions with the advisories found on prod fixed.
+pillow>=12.3.0
+cryptography>=50
+urllib3>=2.8.0
+anyio>=4.14.2
