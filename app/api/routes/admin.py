@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +20,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.models.audit_log import AdminAuditLog
 from app.models.block_entitlement import GRANT_SOURCES, BlockEntitlement
-from app.models.business import Business
+from app.models.business import Business, normalize_entity_type
 from app.models.claim import Claim
 from app.models.user import User
 from app.models.verification_event import VerificationEvent
@@ -586,6 +586,11 @@ class BulkPreverifyItem(BaseModel):
     country: str | None = None
     description: str | None = None
     domain: str | None = None
+
+    @field_validator("entity_type")
+    @classmethod
+    def _entity_type(cls, v: str) -> str:
+        return normalize_entity_type(v)  # 1.40 (6.8 QA 13)
     github_org: str | None = None
     npm_package: str | None = None
 

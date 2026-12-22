@@ -1,12 +1,12 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, cast, or_, select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.models.business import Business
+from app.models.business import Business, normalize_entity_type
 from app.models.block import Block
 from app.schemas.business import BusinessSearchResult
 from app.services.trust_level import LEVEL_WEIGHTS, badges_for, levels_at_least
@@ -48,6 +48,12 @@ async def search_businesses(
     if country:
         stmt = stmt.where(Business.country == country.upper())
     if entity_type:
+        # 1.40 (6.8 QA 13): the same EntityType set (and aliases) that
+        # POST /businesses accepts; an unknown type is a 422, not an empty list.
+        try:
+            entity_type = normalize_entity_type(entity_type)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
         stmt = stmt.where(Business.entity_type == entity_type)
     if has_agent_endpoint is True:
         stmt = stmt.where(Business.agent_endpoint.is_not(None))

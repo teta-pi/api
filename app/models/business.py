@@ -26,6 +26,36 @@ class EntityType(str, enum.Enum):
     ai_agent = "ai_agent"
 
 
+# Kinds a person picks that are not entity types: the web's onboarding
+# sub-kinds and the claim waitlist's kinds (schemas/claim.py). Each maps to the
+# EntityType that search, MCP and intent filter on, exactly as the web's
+# entityTypeForKind() does (1.40, 6.8 QA finding 13). Before, POST /businesses
+# stored any string, so a "journalist" entity was missed by every typed filter.
+ENTITY_TYPE_ALIASES: dict[str, str] = {
+    "journalist": EntityType.person.value,
+    "artist": EntityType.person.value,  # renamed "creator" in web 3.7
+    "creator": EntityType.person.value,
+    "actor": EntityType.person.value,
+    "developer": EntityType.person.value,
+    "other": EntityType.person.value,
+}
+
+
+def normalize_entity_type(value: str) -> str:
+    """The EntityType value for `value` (an EntityType or a known alias,
+    case-insensitive). ValueError for anything else."""
+    key = (value or "").strip().lower()
+    key = ENTITY_TYPE_ALIASES.get(key, key)
+    try:
+        return EntityType(key).value
+    except ValueError:
+        allowed = ", ".join(e.value for e in EntityType)
+        raise ValueError(
+            f"unknown entity_type {value!r}; use one of: {allowed} "
+            f"(or {', '.join(ENTITY_TYPE_ALIASES)}, stored as person)"
+        ) from None
+
+
 class Segment(str, enum.Enum):
     builder = "builder"
     operator = "operator"
