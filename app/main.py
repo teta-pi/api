@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
 from app.core.database import engine, Base
-from app.api.routes import auth, businesses, blocks, media, search, endpoint_verification, intent, registry_search, claims, admin, packs, badge, tag
+from app.api.routes import auth, businesses, blocks, media, search, endpoint_verification, intent, registry_search, claims, admin, packs, badge, tag, stats
 
 
 @asynccontextmanager
@@ -45,6 +45,7 @@ app.include_router(claims.router, prefix="/api/v1")
 app.include_router(admin.router, prefix="/api/v1")
 app.include_router(packs.router, prefix="/api/v1")
 app.include_router(packs.admin_router, prefix="/api/v1")
+app.include_router(stats.router, prefix="/api/v1")
 app.include_router(badge.router)
 app.include_router(tag.router)
 
